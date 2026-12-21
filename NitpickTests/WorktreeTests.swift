@@ -66,13 +66,7 @@ struct WorktreeTests {
         let changes = try await service.status(worktreePath: linked.path)
         #expect(changes.map { $0.0 } == ["change"])
         await #expect(throws: GitService.GitError.self) {
-            try await service.ensureIdentity(name: "Test", email: "test@example.invalid", worktreePath: linked.path)
-        }
-        await #expect(throws: GitService.GitError.self) {
-            try await service.stageFiles(paths: ["change"], worktreePath: linked.path)
-        }
-        await #expect(throws: GitService.GitError.self) {
-            try await service.commit(message: "Blocked", worktreePath: linked.path)
+            try await service.commitSnapshot(worktreePath: linked.path)
         }
         #expect(try String(contentsOf: git.appendingPathComponent("config"), encoding: .utf8) == config)
         #expect(!FileManager.default.fileExists(atPath: git.appendingPathComponent("worktrees/linked/index").path))

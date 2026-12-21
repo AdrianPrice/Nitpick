@@ -8,6 +8,7 @@ nonisolated enum FileStatus: String, Hashable, Sendable {
     case deleted = "D"
     case renamed = "R"
     case untracked = "?"
+    case conflicted = "U"
 
     var label: String {
         switch self {
@@ -16,6 +17,7 @@ nonisolated enum FileStatus: String, Hashable, Sendable {
         case .deleted: return "Deleted"
         case .renamed: return "Renamed"
         case .untracked: return "Untracked"
+        case .conflicted: return "Conflicted"
         }
     }
 
@@ -26,6 +28,7 @@ nonisolated enum FileStatus: String, Hashable, Sendable {
         case .deleted: return "minus.circle.fill"
         case .renamed: return "arrow.right.circle.fill"
         case .untracked: return "questionmark.circle.fill"
+        case .conflicted: return "exclamationmark.triangle.fill"
         }
     }
 }
@@ -68,8 +71,9 @@ nonisolated struct DiffHunk: Identifiable, Sendable {
     let newCount: Int
     let header: String
     var lines: [DiffLine]
+    let eofNote: String?
 
-    init(oldStart: Int, oldCount: Int, newStart: Int, newCount: Int, header: String, lines: [DiffLine]) {
+    init(oldStart: Int, oldCount: Int, newStart: Int, newCount: Int, header: String, lines: [DiffLine], eofNote: String? = nil) {
         self.id = "\(oldStart):\(oldCount):\(newStart):\(newCount)"
         self.oldStart = oldStart
         self.oldCount = oldCount
@@ -77,6 +81,7 @@ nonisolated struct DiffHunk: Identifiable, Sendable {
         self.newCount = newCount
         self.header = header
         self.lines = lines
+        self.eofNote = eofNote
     }
 }
 
@@ -113,6 +118,7 @@ nonisolated struct DiffFile: Identifiable, Sendable {
         var hasher = Hasher()
         for hunk in hunks {
             hasher.combine(hunk.header)
+            hasher.combine(hunk.eofNote)
             for line in hunk.lines {
                 hasher.combine(line.type)
                 hasher.combine(line.content)
@@ -168,17 +174,20 @@ struct Repository {
 nonisolated enum DiffTarget: Hashable, Identifiable, Codable, Sendable {
     case workingTree
     case commit(CommitInfo)
+    case comparison(BranchComparison)
 
     var id: String {
         switch self {
         case .workingTree: return "working-tree"
         case .commit(let info): return info.id
+        case .comparison(let range): return "comparison:\(range.baseRef):\(range.mergeBaseID):\(range.headID)"
         }
     }
 
     var displayName: String {
         switch self {
         case .workingTree: return "Uncommitted"
+        case .comparison(let range): return range.label
         case .commit(let info): return info.shortId + " " + info.summary
         }
     }

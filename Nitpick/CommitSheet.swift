@@ -11,7 +11,9 @@ struct CommitSheet: View {
             Divider()
             commitFormView
         }
-        .frame(minWidth: 520, maxWidth: 520, minHeight: 400)
+        .frame(minWidth: 540, maxWidth: 540, minHeight: 450)
+        .disabled(state.isCommitting)
+        .interactiveDismissDisabled(state.isCommitting)
         .onAppear {
             isMessageFocused = true
         }
@@ -21,12 +23,12 @@ struct CommitSheet: View {
 
     private var header: some View {
         HStack {
-            Text("Commit")
+            Text("Commit to \(state.confirmingBranch)")
                 .font(.headline)
 
             Spacer()
 
-            Button("Done") {
+            Button("Cancel") {
                 dismiss()
             }
             .keyboardShortcut(.cancelAction)
@@ -132,6 +134,9 @@ struct CommitSheet: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel("\(file.status.label) file, \(file.path)")
+        .accessibilityValue(isSelected ? "Selected" : "Unselected")
+        .help(file.path)
         .background(isSelected ? Color.accentColor.opacity(0.05) : Color.clear, in: RoundedRectangle(cornerRadius: 4))
     }
 
@@ -180,6 +185,14 @@ struct CommitSheet: View {
 
     private var actionBar: some View {
         VStack(spacing: 8) {
+            if !state.commitIdentity.isValid {
+                Text("Set your Git name and email in Settings (⌘,), then reopen this sheet.")
+                    .font(.caption)
+            } else {
+                Text("Author and committer  \(state.commitIdentity.name) <\(state.commitIdentity.email)>")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             if let reason = state.commitUnavailableReason {
                 Text(reason)
                     .font(.caption)
@@ -211,6 +224,8 @@ struct CommitSheet: View {
                 .buttonStyle(.borderedProminent)
                 .disabled(
                     state.isCommitting
+                    || state.isLoading
+                    || !state.commitIdentity.isValid
                     || state.commitUnavailableReason != nil
                     || state.commitMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     || state.selectedFilesForCommit.isEmpty
@@ -255,6 +270,7 @@ struct CommitSheet: View {
         case .deleted: return .red
         case .renamed: return .blue
         case .untracked: return .gray
+        case .conflicted: return .red
         }
     }
 }

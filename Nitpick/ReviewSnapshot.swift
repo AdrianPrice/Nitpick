@@ -9,6 +9,8 @@ nonisolated struct ReviewSnapshot: Sendable {
     let commits: [CommitInfo]
     let files: [DiffFile]
     let fingerprints: [String: String]
+    var commit: CommitSnapshot?
+    var commitBlock: String?
 }
 
 extension GitService {
@@ -27,7 +29,13 @@ extension GitService {
         var files: [DiffFile]
         var fingerprints: [String: String] = [:]
         let base: String?
+        var commit: CommitSnapshot?
+        var commitBlock: String?
         switch target {
+        case .comparison(let range):
+            files = try diffComparison(at: path, range: range)
+            base = range.headID
+            for file in files { fingerprints[file.path] = target.id }
         case .commit(let info):
             files = try diffCommit(worktreePath: path, commitId: info.id)
             if !commits.contains(where: { $0.id == info.id }) { commits.append(info) }
@@ -36,18 +44,20 @@ extension GitService {
             for file in files { fingerprints[file.path] = info.id }
         case .workingTree:
             base = head
+            do { commit = try commitSnapshot(worktreePath: path) }
+            catch { commitBlock = error.localizedDescription }
             files = try diff(worktreePath: path)
             let statuses = try status(worktreePath: path)
             let statusByPath = Dictionary(statuses, uniquingKeysWith: { first, _ in first })
             let paths = Set(files.map(\.path))
             let root = URL(fileURLWithPath: path)
-            for i in files.indices {
+            for index in files.indices {
                 try Task.checkCancellation()
-                let name = files[i].path
-                if let status = statusByPath[name] { files[i].status = status }
-                let needsBytes = files[i].isBinary || files[i].hunks.isEmpty || files[i].status == .untracked
+                let name = files[index].path
+                if let status = statusByPath[name] { files[index].status = status }
+                let needsBytes = files[index].isBinary || files[index].hunks.isEmpty || files[index].status == .untracked
                 let metadata = WorkingFile(at: root.appending(path: name), readContent: needsBytes)
-                fingerprints[name] = metadata.fingerprint(file: files[i], head: head)
+                fingerprints[name] = metadata.fingerprint(file: files[index], head: head)
             }
             for (name, status) in statusByPath where !paths.contains(name) {
                 try Task.checkCancellation()
@@ -55,6 +65,13 @@ extension GitService {
                 let file = metadata.syntheticDiff(path: name, status: status)
                 files.append(file)
                 fingerprints[name] = metadata.fingerprint(file: file, head: head)
+            }
+            if let initial = commit {
+                do { try validateDisplayedCommit(initial) }
+                catch {
+                    commit = nil
+                    commitBlock = error.localizedDescription
+                }
             }
         }
 
@@ -65,7 +82,7 @@ extension GitService {
         try Task.checkCancellation()
         return ReviewSnapshot(identity: identity, worktree: current, baseRevision: base,
                               commits: commits, files: files.sorted { $0.path < $1.path },
-                              fingerprints: fingerprints)
+                              fingerprints: fingerprints, commit: commit, commitBlock: commitBlock)
     }
 }
 
@@ -146,7 +163,7 @@ private nonisolated struct WorkingFile {
             }
         }
         for hunk in file.hunks {
-            bytes.append(Data("\(hunk.id)\0\(hunk.header)\0".utf8))
+            bytes.append(Data("\(hunk.id)\0\(hunk.header)\0\(hunk.eofNote ?? "")\0".utf8))
             for line in hunk.lines {
                 switch line.type {
                 case .context: bytes.append(32)

@@ -13,12 +13,12 @@ nonisolated struct ReviewAnchor: Sendable {
 
     static func context(for lines: [DiffLine], in hunk: [DiffLine]) -> [DiffLine] {
         guard let first = lines.first, let last = lines.last,
-              let a = hunk.firstIndex(of: first), let b = hunk.lastIndex(of: last), a <= b else { return [] }
-        return Array(hunk[max(0, a - 2)...min(hunk.count - 1, b + 2)])
+              let lower = hunk.firstIndex(of: first), let upper = hunk.lastIndex(of: last), lower <= upper else { return [] }
+        return Array(hunk[max(0, lower - 2)...min(hunk.count - 1, upper + 2)])
     }
 
-    /// A stale line number is useful for showing a comparison. It is never enough to
-    /// attach the original note to new code. Require a unique, same-side quote.
+    /// A stale line number is useful for showing lower comparison. It is never enough to
+    /// attach the original note to new code. Require lower unique, same-side quote.
     static func locate(_ comment: LineComment, in file: DiffFile, base: String?) -> Self {
         let quote = comment.hunkContext
         let selection = Set(comment.selectedLines.map(\.id))
@@ -30,8 +30,8 @@ nonisolated struct ReviewAnchor: Sendable {
         var comparison: Self?
         for hunk in file.hunks {
             let lines = hunk.lines
-            for i in lines.indices {
-                let line = lines[i]
+            for index in lines.indices {
+                let line = lines[index]
                 let samePosition = oldSide
                     ? line.oldLineNumber == start.oldLineNumber
                     : line.newLineNumber == start.newLineNumber
@@ -39,13 +39,13 @@ nonisolated struct ReviewAnchor: Sendable {
                     comparison = Self(status: .changed, context: context(for: [line], in: lines))
                 }
                 guard line.type == quote[0].type, line.content == quote[0].content,
-                      i + quote.count <= lines.count else { continue }
-                let slice = lines[i..<(i + quote.count)]
+                      index + quote.count <= lines.count else { continue }
+                let slice = lines[index..<(index + quote.count)]
                 guard zip(slice, quote).allSatisfy({ $0.type == $1.type && $0.content.utf8.elementsEqual($1.content.utf8) }) else {
                     continue
                 }
                 guard candidate == nil else { return .missing } // ambiguous
-                let ids = Set(offsets.map { lines[i + $0].id })
+                let ids = Set(offsets.map { lines[index + $0].id })
                 candidate = comment.baseRevision == base
                     ? Self(status: .unchanged, context: Array(slice), lineIDs: ids)
                     : Self(status: .changed, context: Array(slice))

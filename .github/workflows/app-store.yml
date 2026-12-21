@@ -1,0 +1,185 @@
+name: Mac App Store
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [closed]
+  # Pick up the next merge when Apple finishes reviewing a previous version.
+  schedule:
+    - cron: '23 */3 * * *'
+  # Manual runs only validate the archive and read App Store Connect.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nitpick-app-store
+  queue: max
+
+jobs:
+  queue:
+    if: >-
+      github.repository == 'AdrianPrice/Nitpick' && github.ref == 'refs/heads/main' &&
+      (github.event_name != 'pull_request_target' || github.event.pull_request.merged == true)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    outputs:
+      pr: ${{ steps.next.outputs.pr }}
+      sha: ${{ steps.next.outputs.sha }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Queue the merged PR, including merges from forks
+        if: github.event_name == 'pull_request_target'
+        env:
+          PR: ${{ github.event.pull_request.number }}
+        run: gh api --silent -X POST "repos/$GH_REPO/issues/$PR/labels" -f 'labels[]=app-store-queued'
+
+      - name: Select the oldest merged PR still waiting
+        id: next
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          gh pr list --base main --state merged --label app-store-queued --limit 1000 \
+            --json number,mergeCommit,mergedAt \
+            --jq 'sort_by(.mergedAt, .number) | first | select(. != null) |
+              "pr=\(.number)\nsha=\(.mergeCommit.oid)"' >> "$GITHUB_OUTPUT"
+
+  plan:
+    needs: queue
+    if: needs.queue.outputs.sha != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: app-store
+    outputs:
+      action: ${{ steps.apple.outputs.action }}
+      version: ${{ steps.apple.outputs.version }}
+      build: ${{ steps.version.outputs.build }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify main history and assign a stable, increasing macOS build number
+        id: version
+        env:
+          MERGE_SHA: ${{ needs.queue.outputs.sha }}
+        run: |
+          git rev-list --first-parent HEAD | grep -Fx "$MERGE_SHA"
+          echo "build=$(git rev-list --first-parent --count "$MERGE_SHA")" >> "$GITHUB_OUTPUT"
+      - name: Check App Store Connect and select the next version
+        id: apple
+        env:
+          BUILD_NUMBER: ${{ steps.version.outputs.build }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+        run: ruby .github/scripts/app_store.rb plan
+
+  archive:
+    needs: [queue, plan]
+    if: >-
+      !cancelled() && needs.queue.result == 'success' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (needs.plan.result == 'success' && needs.plan.outputs.action == 'upload'))
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Archive the exact commit on main without Apple credentials
+        env:
+          MERGE_SHA: ${{ needs.queue.outputs.sha }}
+          VERSION: ${{ needs.plan.outputs.version || '1.0.0' }}
+          BUILD_NUMBER: ${{ needs.plan.outputs.build || '1' }}
+        run: |
+          git rev-list --first-parent HEAD | grep -Fx "$MERGE_SHA"
+          cp .github/scripts/archive.sh "$RUNNER_TEMP/archive.sh"
+          git checkout --detach "$MERGE_SHA"
+          bash "$RUNNER_TEMP/archive.sh"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name != 'workflow_dispatch'
+        with:
+          name: nitpick-${{ needs.queue.outputs.sha }}
+          path: ${{ runner.temp }}/Nitpick.xcarchive.zip
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  submit:
+    needs: [queue, plan, archive]
+    if: >-
+      !cancelled() && github.event_name != 'workflow_dispatch' &&
+      needs.plan.result == 'success' &&
+      (needs.plan.outputs.action == 'resume' ||
+       (needs.plan.outputs.action == 'upload' && needs.archive.result == 'success'))
+    runs-on: macos-26
+    timeout-minutes: 55
+    environment: app-store
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      BUILD_NUMBER: ${{ needs.plan.outputs.build }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.plan.outputs.action == 'upload'
+        with:
+          name: nitpick-${{ needs.queue.outputs.sha }}
+          path: ${{ runner.temp }}
+      - name: Sign and upload to App Store Connect
+        if: needs.plan.outputs.action == 'upload'
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+        run: .github/scripts/upload.sh
+      - name: Wait for processing and submit this build for automatic release
+        env:
+          MERGE_SHA: ${{ needs.queue.outputs.sha }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+        run: |
+          # Use the committed message, which cannot be edited after review.
+          notes=$(git show -s --format=%s "$MERGE_SHA")
+          if [[ "$notes" == "Merge pull request #"* ]] && git rev-parse --verify -q "$MERGE_SHA^2"; then
+            notes=$(git show -s --format=%b "$MERGE_SHA" | sed -n '1p')
+            if [[ -z "$notes" ]]; then
+              notes=$(git show -s --format=%s "$MERGE_SHA^2")
+            fi
+          fi
+          notes=$(printf '%s' "$notes" | sed -E 's/ \(#[0-9]+\)$//')
+          RELEASE_NOTES="$notes" ruby .github/scripts/app_store.rb submit
+
+  complete:
+    needs: [queue, plan, submit]
+    if: >-
+      !cancelled() && github.event_name != 'workflow_dispatch' &&
+      needs.plan.result == 'success' &&
+      (needs.submit.result == 'success' || needs.plan.outputs.action == 'done')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Remove only the submitted PR from the queue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ needs.queue.outputs.pr }}
+        run: gh api --silent -X DELETE "repos/$GITHUB_REPOSITORY/issues/$PR/labels/app-store-queued"

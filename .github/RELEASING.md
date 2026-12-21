@@ -1,0 +1,55 @@
+# Mac App Store releases
+
+The [Mac App Store workflow](https://github.com/AdrianPrice/Nitpick/actions/workflows/app-store.yml)
+queues each pull request merged into `main`. Direct pushes and unmerged PRs do not
+trigger a submission. Apple releases the update automatically after approval.
+
+## Before merging
+
+- Write a short, customer-facing summary for **What's New**. For a GitHub merge
+  commit, the workflow uses the first line of the merge message body (normally the PR
+  title). If empty, it uses the last commit subject from the PR. For squash or rebase
+  merges, it uses the final commit subject. A trailing PR number is stripped.
+- Review changes to workflows, release scripts, package pins and build settings
+  carefully. Only trusted changes should reach `main`.
+- The release archive declares no non-exempt encryption. Reassess this declaration
+  before merging changes that affect encryption.
+
+## How it works
+
+1. The oldest merged PR with the `app-store-queued` label goes first. If a previous
+   version is in review, the label stays in place. The schedule checks every three
+   hours. Removing the label before processing takes a PR out of the queue.
+2. The workflow reads the latest macOS version of [Nitpick in App Store Connect](https://appstoreconnect.apple.com/apps/6763750494/distribution)
+   and increments the patch number. The build number counts first-parent commits
+   through the merge on `main`, so retries use the same number. Avoid rewriting
+   main history or uploading competing builds manually.
+3. A runner without Apple credentials archives the exact merged commit for Apple
+   silicon and Intel. A separate runner uses Xcode cloud signing to upload it.
+4. Once the exact build is valid, the workflow sets What's New, submits the
+   version for review and removes the queue label. It never cancels a review.
+   If Apple rejects a version or an unrelated draft exists, resolve it in App
+   Store Connect before the next attempt. Check the failed job for details.
+
+## Credentials and verification
+
+In GitHub's [environments](https://github.com/AdrianPrice/Nitpick/settings/environments),
+keep `app-store` restricted to the branch `main`. Use a dedicated App Store Connect
+team key with App Manager access and cloud distribution signing permission.
+[Apple team keys](https://developer.apple.com/help/app-store-connect/get-started/app-store-connect-api/)
+can access other apps on the team. Keep the private key out of Git, logs and chat.
+
+Set these three environment secrets. The first two commands prompt for each ID.
+Replace the filename in the third with your downloaded key.
+
+```sh
+gh secret set ASC_KEY_ID --repo AdrianPrice/Nitpick --env app-store
+gh secret set ASC_ISSUER_ID --repo AdrianPrice/Nitpick --env app-store
+gh secret set ASC_PRIVATE_KEY --repo AdrianPrice/Nitpick --env app-store < "$HOME/Downloads/AuthKey_YOURKEYID.p8"
+```
+
+Choose **Run workflow** on `main` to check read access and build an archive.
+Manual runs never queue, upload or submit a version. Signing and submission
+permissions can only be confirmed during a real release.
+
+Run the offline release tests with `ruby .github/scripts/app_store_test.rb`.

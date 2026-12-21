@@ -75,6 +75,24 @@ struct ReviewSessionTests {
         #expect(fresh.diffFiles.map(\.path) == ["A.txt"])
     }
 
+    @Test func draftsStayWithOriginalCheckoutAfterDirectoryReplacement() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let repo = root.appending(path: "repo")
+        let state = AppState(reviewDirectory: storage)
+        _ = try await seed(repo)
+        try #require(await state.openRepository(at: repo))
+        state.diffDraft = DiffDraft(path: "A.txt", lines: [], text: "original note")
+        state.commitMessage = "original message"
+        try FileManager.default.moveItem(at: repo, to: root.appending(path: "original"))
+        _ = try await seed(repo)
+        try #require(await state.openRepository(at: repo))
+        #expect(state.diffDraft == nil)
+        #expect(state.commitMessage.isEmpty)
+        state.diffDraft = DiffDraft(path: "A.txt", lines: [], text: "replacement")
+        state.forgetReview()
+        #expect(state.diffDraft == nil)
+    }
+
     @Test func switchingCommitPreservesOriginalQuote() async throws {
         defer { try? FileManager.default.removeItem(at: root) }
         let repo = root.appending(path: "checkout")

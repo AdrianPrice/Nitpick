@@ -49,6 +49,7 @@ gh secret set ASC_PRIVATE_KEY --repo AdrianPrice/Nitpick --env app-store < "$HOM
 ```
 
 Choose **Run workflow** on `main` to check read access and build an archive.
+Uncheck **Also build and verify the macOS archive** for a quick connection check.
 Manual runs never queue, upload or submit a version. Signing and submission
 permissions can only be confirmed during a real release.
 

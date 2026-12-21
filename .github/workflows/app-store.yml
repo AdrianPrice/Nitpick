@@ -7,8 +7,13 @@ on:
   # Pick up the next merge when Apple finishes reviewing a previous version.
   schedule:
     - cron: '23 */3 * * *'
-  # Manual runs only validate the archive and read App Store Connect.
+  # Manual runs never upload or submit a release.
   workflow_dispatch:
+    inputs:
+      build_archive:
+        description: Also build and verify the macOS archive
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -88,8 +93,9 @@ jobs:
     needs: [queue, plan]
     if: >-
       !cancelled() && needs.queue.result == 'success' &&
-      (github.event_name == 'workflow_dispatch' ||
-       (needs.plan.result == 'success' && needs.plan.outputs.action == 'upload'))
+      ((github.event_name == 'workflow_dispatch' && inputs.build_archive) ||
+       (github.event_name != 'workflow_dispatch' && needs.plan.result == 'success' &&
+        needs.plan.outputs.action == 'upload'))
     runs-on: macos-26
     timeout-minutes: 30
     steps:

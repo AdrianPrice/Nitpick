@@ -119,6 +119,7 @@ struct SidebarView: View {
                 .labelsHidden()
                 .pickerStyle(.menu)
                 .id(state.recentCommits.map(\.id).hashValue)
+                .help("Commits are compared with their first parent. The initial commit is compared with an empty tree.")
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 12)
@@ -169,94 +170,15 @@ struct SidebarView: View {
 
     // MARK: - Commit Section
 
-    @ViewBuilder
     private var commitSection: some View {
-        VStack(spacing: 8) {
-            // Error banner
-            if let error = state.commitError {
-                HStack(spacing: 4) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.orange)
-                        .font(.caption2)
-                    Text(error)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                    Spacer(minLength: 0)
-                    Button {
-                        state.commitError = nil
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(6)
-                .background(.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 4))
-            }
-
-            // Commit message field
-            ZStack(alignment: .topLeading) {
-                TextEditor(text: $state.commitMessage)
-                    .font(.system(.caption, design: .monospaced))
-                    .scrollContentBackground(.hidden)
-                    .padding(4)
-
-                if state.commitMessage.isEmpty {
-                    Text("Commit message...")
-                        .font(.system(.caption, design: .monospaced))
-                        .foregroundStyle(.tertiary)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 12)
-                        .allowsHitTesting(false)
-                }
-            }
-            .frame(height: 54)
-            .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
-            .overlay(
-                RoundedRectangle(cornerRadius: 6)
-                    .strokeBorder(Color(nsColor: .separatorColor), lineWidth: 0.5)
-            )
-
-            // Buttons
-            HStack(spacing: 6) {
-                Spacer(minLength: 0)
-
-                // File count label
-                let count = state.diffFiles.count
-                if count > 0 {
-                    Text("\(count) file\(count == 1 ? "" : "s")")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-
-                Button {
-                    state.selectedFilesForCommit = Set(state.diffFiles.map(\.path))
-                    Task { await state.performCommit() }
-                } label: {
-                    if state.isCommitting {
-                        ProgressView()
-                            .controlSize(.mini)
-                            .padding(.trailing, 2)
-                        Text("Committing...")
-                            .font(.caption)
-                    } else {
-                        Label("Commit", systemImage: "checkmark.circle.fill")
-                    }
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-                .disabled(
-                    state.isCommitting
-                    || state.diffFiles.isEmpty
-                    || state.commitMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                )
-                .keyboardShortcut(.return, modifiers: .command)
-            }
+        Button {
+            state.openCommitSheet()
+        } label: {
+            Label("Choose Files to Commit…", systemImage: "checklist")
+                .frame(maxWidth: .infinity)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .disabled(state.isCommitting || state.isLoading || state.diffFiles.isEmpty)
+        .padding(12)
     }
 }
 
@@ -469,6 +391,7 @@ struct FileRow: View {
         case .deleted: return .red
         case .renamed: return .blue
         case .untracked: return .gray
+        case .conflicted: return .red
         }
     }
 }

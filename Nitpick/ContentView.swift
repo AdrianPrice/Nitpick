@@ -283,8 +283,9 @@ struct ContentView: View {
                 Button {
                     state.openCommitSheet()
                 } label: {
-                    Label("Select Files...", systemImage: "checklist")
+                    Label("Choose Files to Commit…", systemImage: "checklist")
                 }
+                .disabled(state.isCommitting || state.isLoading || state.diffFiles.isEmpty)
                 .help("Choose specific files to commit")
             }
         }
@@ -402,6 +403,7 @@ struct ContentView: View {
         case .deleted: return .red
         case .renamed: return .blue
         case .untracked: return .gray
+        case .conflicted: return .red
         }
     }
 }

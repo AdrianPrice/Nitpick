@@ -2,12 +2,13 @@ import Foundation
 
 // MARK: - Core Data Models
 
-enum FileStatus: String, Hashable {
+nonisolated enum FileStatus: String, Hashable, Sendable {
     case added = "A"
     case modified = "M"
     case deleted = "D"
     case renamed = "R"
     case untracked = "?"
+    case conflicted = "U"
 
     var label: String {
         switch self {
@@ -16,6 +17,7 @@ enum FileStatus: String, Hashable {
         case .deleted: return "Deleted"
         case .renamed: return "Renamed"
         case .untracked: return "Untracked"
+        case .conflicted: return "Conflicted"
         }
     }
 
@@ -26,17 +28,18 @@ enum FileStatus: String, Hashable {
         case .deleted: return "minus.circle.fill"
         case .renamed: return "arrow.right.circle.fill"
         case .untracked: return "questionmark.circle.fill"
+        case .conflicted: return "exclamationmark.triangle.fill"
         }
     }
 }
 
-enum DiffLineType: Hashable, Codable {
+nonisolated enum DiffLineType: Hashable, Codable, Sendable {
     case context
     case added
     case removed
 }
 
-struct DiffLine: Identifiable, Hashable, Codable {
+nonisolated struct DiffLine: Identifiable, Hashable, Codable, Sendable {
     let id: UUID
     let type: DiffLineType
     let content: String
@@ -60,7 +63,7 @@ struct DiffLine: Identifiable, Hashable, Codable {
     }
 }
 
-struct DiffHunk: Identifiable {
+nonisolated struct DiffHunk: Identifiable, Sendable {
     let id: String  // stable ID based on hunk position
     let oldStart: Int
     let oldCount: Int
@@ -68,8 +71,9 @@ struct DiffHunk: Identifiable {
     let newCount: Int
     let header: String
     var lines: [DiffLine]
+    let eofNote: String?
 
-    init(oldStart: Int, oldCount: Int, newStart: Int, newCount: Int, header: String, lines: [DiffLine]) {
+    init(oldStart: Int, oldCount: Int, newStart: Int, newCount: Int, header: String, lines: [DiffLine], eofNote: String? = nil) {
         self.id = "\(oldStart):\(oldCount):\(newStart):\(newCount)"
         self.oldStart = oldStart
         self.oldCount = oldCount
@@ -77,10 +81,11 @@ struct DiffHunk: Identifiable {
         self.newCount = newCount
         self.header = header
         self.lines = lines
+        self.eofNote = eofNote
     }
 }
 
-struct DiffFile: Identifiable {
+nonisolated struct DiffFile: Identifiable, Sendable {
     let id: String  // stable ID based on file path
     let path: String
     let status: FileStatus
@@ -112,6 +117,7 @@ struct DiffFile: Identifiable {
         var hasher = Hasher()
         for hunk in hunks {
             hasher.combine(hunk.header)
+            hasher.combine(hunk.eofNote)
             for line in hunk.lines {
                 hasher.combine(line.type)
                 hasher.combine(line.content)

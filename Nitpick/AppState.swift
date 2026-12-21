@@ -32,12 +32,23 @@ final class AppState {
     var isCommitting = false
     var commitError: String?
     private var gitignoreUnavailable = false
+    private var displayedCommit: CommitSnapshot?
+    private var confirmingCommit: CommitSnapshot?
+    private var commitBlock: String?
+    private(set) var commitIdentity = CommitIdentity(name: "", email: "")
+    private var commitDrafts: [String: String] = [:]
+
+    var confirmingBranch: String { confirmingCommit?.branch ?? "" }
 
     var commitUnavailableReason: String? {
         if gitignoreUnavailable {
             return "Global gitignore unavailable. Choose the file again or remove it in Settings to enable commits."
         }
-        return selectedWorktree?.commitUnavailableReason
+        if let reason = selectedWorktree?.commitUnavailableReason ?? commitBlock { return reason }
+        if showCommitSheet && confirmingCommit != displayedCommit {
+            return "The checkout changed. Close this sheet and review the latest changes."
+        }
+        return nil
     }
 
     // Computed
@@ -125,6 +136,7 @@ final class AppState {
     }
 
     func selectWorktree(_ worktree: Worktree) {
+        resetCommitSession(for: worktree)
         selectedWorktree = worktree
         diffTarget = .workingTree
         recentCommits = []
@@ -168,9 +180,14 @@ final class AppState {
 
         do {
             let files: [DiffFile]
+            var snapshot: CommitSnapshot?
+            var blocked: String?
 
             switch diffTarget {
             case .workingTree:
+                do { snapshot = try await gitService.commitSnapshot(worktreePath: worktree.path) }
+                catch { blocked = error.localizedDescription }
+
                 // Get diff and status from libgit2
                 let diffFiles = try await gitService.diff(worktreePath: worktree.path)
                 let statuses = try await gitService.status(worktreePath: worktree.path)
@@ -214,6 +231,8 @@ final class AppState {
             }
 
             self.diffFiles = files
+            displayedCommit = snapshot
+            commitBlock = blocked
             // The commit sheet can stay open while ignore rules change.
             selectedFilesForCommit.formIntersection(files.map(\.path))
 
@@ -242,6 +261,8 @@ final class AppState {
 
             errorMessage = nil
         } catch {
+            displayedCommit = nil
+            commitBlock = "Refresh the checkout before committing."
             errorMessage = error.localizedDescription
         }
     }
@@ -353,53 +374,48 @@ final class AppState {
 
     // MARK: - Commit
 
-    func openCommitSheet() {
-        guard diffTarget.isWorkingTree, commitUnavailableReason == nil else { return }
-        selectedFilesForCommit = Set(diffFiles.map(\.path))
-        commitMessage = ""
+    private func resetCommitSession(for worktree: Worktree) {
+        if let old = selectedWorktree { commitDrafts[old.path] = commitMessage }
+        commitMessage = commitDrafts[worktree.path] ?? ""
+        showCommitSheet = false
+        selectedFilesForCommit.removeAll()
+        displayedCommit = nil
+        confirmingCommit = nil
+        commitBlock = nil
         commitError = nil
+    }
+
+    func openCommitSheet() {
+        guard diffTarget.isWorkingTree, !isCommitting, !isLoading, commitUnavailableReason == nil,
+              let snapshot = displayedCommit, snapshot.worktreePath == selectedWorktree?.path else { return }
+        confirmingCommit = snapshot
+        selectedFilesForCommit.removeAll()
+        commitError = nil
+        commitIdentity = CommitIdentity(name: UserDefaults.standard.string(forKey: "gitAuthorName") ?? "",
+                                        email: UserDefaults.standard.string(forKey: "gitAuthorEmail") ?? "")
         showCommitSheet = true
     }
 
     func performCommit() async {
-        guard let worktree = selectedWorktree else { return }
-        // The excludes file can disappear between the last refresh and a click.
+        guard showCommitSheet, !isCommitting, !isLoading, diffTarget.isWorkingTree,
+              let snapshot = confirmingCommit, snapshot.worktreePath == selectedWorktree?.path else { return }
         gitignoreUnavailable = GlobalGitignore.accessError != nil
         guard commitUnavailableReason == nil else { return }
-        let paths = Array(selectedFilesForCommit)
-        guard !paths.isEmpty else {
-            commitError = "No files selected"
-            return
-        }
-        guard !commitMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            commitError = "Commit message cannot be empty"
-            return
-        }
-
-        // Check git identity is configured
-        let gitName = UserDefaults.standard.string(forKey: "gitAuthorName") ?? ""
-        let gitEmail = UserDefaults.standard.string(forKey: "gitAuthorEmail") ?? ""
-        guard !gitName.isEmpty, !gitEmail.isEmpty else {
-            commitError = "Set your Git name and email in Settings (Cmd+,)"
-            return
-        }
-
         isCommitting = true
         commitError = nil
         defer { isCommitting = false }
-
         do {
-            // Ensure identity is in repo-local config (sandbox blocks ~/.gitconfig)
-            try await gitService.ensureIdentity(name: gitName, email: gitEmail, worktreePath: worktree.path)
-            try await gitService.stageFiles(paths: paths, worktreePath: worktree.path)
-            try await gitService.commit(message: commitMessage, worktreePath: worktree.path)
+            try await gitService.commit(snapshot, paths: selectedFilesForCommit, message: commitMessage,
+                                        identity: commitIdentity)
+            commitDrafts.removeValue(forKey: snapshot.worktreePath)
+            guard confirmingCommit == snapshot else { return }
+            showCommitSheet = false
+            confirmingCommit = nil
             commitMessage = ""
             selectedFilesForCommit.removeAll()
-
-            // Refresh diff to reflect the commit
             await refreshDiff()
         } catch {
-            commitError = error.localizedDescription
+            if confirmingCommit == snapshot { commitError = error.localizedDescription }
         }
     }
 

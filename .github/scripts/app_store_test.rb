@@ -69,6 +69,16 @@ class ReleaseTest < Minitest::Test
                    'filter[preReleaseVersion.version]' => '1.0.2', 'filter[version]' => '31' }, @api.build_query)
   end
 
+  def test_review_errors_show_the_affected_fields_without_disclosing_values
+    cause = { 'code' => 'ENTITY_ERROR.REQUIRED', 'title' => 'A field is required',
+              'source' => { 'pointer' => '/data/attributes/contactEmail' }, 'detail' => 'private value' }
+    errors = [{ 'detail' => 'Cannot review', 'meta' => {
+      'associatedErrors' => { '/v1/appStoreVersions/123' => [cause, cause] }
+    } }, { 'detail' => 'Other issue' }]
+    assert_equal ['Cannot review', 'ENTITY_ERROR.REQUIRED /data/attributes/contactEmail A field is required',
+                  'Other issue'], AppStore.error_messages(errors)
+  end
+
   def test_waits_for_previous_review_and_avoids_duplicate_submissions
     current('READY_FOR_DISTRIBUTION', '32.1')
     assert_raises(RuntimeError) { @release.plan }

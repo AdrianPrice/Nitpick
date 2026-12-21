@@ -35,6 +35,18 @@ class AppStore
     request(Net::HTTP::Patch, "#{type}/#{id}", {}, type: type, id: id, attributes: attributes)
   end
 
+  def self.error_messages(errors)
+    errors.flat_map do |error|
+      # Review validation often returns a generic 409 with the actual causes
+      # grouped by resource. Keep resource IDs and submitted values out of CI.
+      related = error.dig('meta', 'associatedErrors') || {}
+      causes = related.values.flatten.map do |cause|
+        [cause['code'], cause.dig('source', 'pointer'), cause['title']].compact.join(' ')
+      end
+      [error['detail'] || error['title'] || error['code'], *causes]
+    end.compact.uniq
+  end
+
   private
 
   def encode(value)
@@ -54,7 +66,7 @@ class AppStore
       http.request(req)
     end
     unless response.is_a?(Net::HTTPSuccess)
-      errors = JSON.parse(response.body).fetch('errors', []).map { |err| err['detail'] }
+      errors = self.class.error_messages(JSON.parse(response.body).fetch('errors', []))
       raise "App Store Connect #{response.code} on #{path}: #{errors.join(', ')}"
     end
     JSON.parse(response.body) if response.body

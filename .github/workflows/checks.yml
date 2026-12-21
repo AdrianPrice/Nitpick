@@ -28,5 +28,5 @@ jobs:
           xcodebuild test -project Nitpick.xcodeproj -scheme Nitpick \
             -destination "platform=macOS,arch=$(uname -m)" \
             -derivedDataPath "$RUNNER_TEMP/NitpickTests" \
-            -onlyUsePackageVersionsFromResolvedFile -only-testing:NitpickTests \
+            -onlyUsePackageVersionsFromResolvedFile -only-testing:NitpickTests -only-testing:NitpickUITests/ReviewSmokeTests \
             CODE_SIGN_STYLE=Automatic CODE_SIGN_IDENTITY=- AD_HOC_CODE_SIGNING_ALLOWED=YES

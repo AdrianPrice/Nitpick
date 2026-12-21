@@ -44,33 +44,31 @@ struct ReviewSessionTests {
 
     @Test func independentReviewsWhileSwitchingAndRelaunching() async throws {
         defer { try? FileManager.default.removeItem(at: root) }
-        let a = root.appending(path: "first/payments")
-        let b = root.appending(path: "second/payments")
-        for repo in [a, b] {
+        let firstRepo = root.appending(path: "first/payments")
+        let secondRepo = root.appending(path: "second/payments")
+        for repo in [firstRepo, secondRepo] {
             _ = try await seed(repo)
             try put("only in \(repo.deletingLastPathComponent().lastPathComponent)\n", repo.appending(path: "A.txt"))
         }
         let state = AppState(reviewDirectory: storage)
-        try #require(await state.openRepository(at: a))
+        try #require(await state.openRepository(at: firstRepo))
         try annotate(state)
         state.toggleReviewed("A.txt")
         state.fileFilter = "A"
-        state.refreshPreviewText()
-        #expect(state.previewPromptText.contains("only in first"))
-        try #require(await state.openRepository(at: b))
-        state.refreshPreviewText()
-        #expect(state.previewPromptText.isEmpty)
+        #expect(state.quickPrompt().text.contains("only in first"))
+        try #require(await state.openRepository(at: secondRepo))
+        #expect(state.quickPrompt().text.isEmpty)
         #expect(state.comments.isEmpty)
         #expect(state.reviewedCount == 0)
         #expect(state.fileFilter.isEmpty)
         let fresh = AppState(reviewDirectory: storage)
-        try #require(await fresh.openRepository(at: b))
+        try #require(await fresh.openRepository(at: secondRepo))
         #expect(fresh.comments.isEmpty)
-        try #require(await fresh.openRepository(at: a))
+        try #require(await fresh.openRepository(at: firstRepo))
         #expect(fresh.readyToCopy.count == 1)
         #expect(fresh.reviewedCount == 1)
         #expect(await fresh.openRepository(at: storage) == false)
-        #expect(fresh.selectedWorktree?.path == a.path)
+        #expect(fresh.selectedWorktree?.path == firstRepo.path)
         #expect(fresh.comments.count == 1)
         #expect(fresh.diffFiles.map(\.path) == ["A.txt"])
     }
@@ -89,8 +87,32 @@ struct ReviewSessionTests {
         #expect(state.diffDraft == nil)
         #expect(state.commitMessage.isEmpty)
         state.diffDraft = DiffDraft(path: "A.txt", lines: [], text: "replacement")
-        state.forgetReview()
+        let token = try #require(state.forgetConfirmation)
+        state.forgetReview(token)
         #expect(state.diffDraft == nil)
+    }
+
+    @Test func clearAllInvalidatesActiveReviewAndKeepsFutureEdits() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let repo = root.appending(path: "checkout")
+        _ = try await seed(repo)
+        try put("updated\n", repo.appending(path: "A.txt"))
+        let state = AppState(reviewDirectory: storage)
+        try #require(await state.openRepository(at: repo))
+        try annotate(state)
+        let old = try #require(state.forgetConfirmation)
+        state.toggleReviewed("A.txt")
+        state.forgetReview(old)
+        #expect(state.comments.count == 1)
+        #expect(state.reviewedCount == 1)
+        state.reviewsRemoved(try ReviewCleanup.clear(directory: storage))
+        #expect(state.quickPrompt().text.isEmpty)
+        #expect(state.reviewedCount == 0)
+        try annotate(state)
+        let next = AppState(reviewDirectory: storage)
+        try #require(await next.openRepository(at: repo))
+        #expect(next.comments.count == 1)
+        #expect(next.reviewedCount == 0)
     }
 
     @Test func switchingCommitPreservesOriginalQuote() async throws {
@@ -252,34 +274,34 @@ struct ReviewSessionTests {
 
     @Test func lateSnapshotNeverReplacesActiveReview() async throws {
         defer { try? FileManager.default.removeItem(at: root) }
-        let a = root.appending(path: "a")
-        let b = root.appending(path: "b")
-        for url in [a, b] {
+        let firstRepo = root.appending(path: "a")
+        let secondRepo = root.appending(path: "b")
+        for url in [firstRepo, secondRepo] {
             _ = try await seed(url)
             try put(url.lastPathComponent + "\n", url.appending(path: "A.txt"))
         }
         let gate = SnapshotGate()
         let service = git
         let state = AppState(reviewDirectory: storage) { tree, target in
-            if tree.path == a.path { await gate.suspend() }
+            if tree.path == firstRepo.path { await gate.suspend() }
             return try await service.reviewSnapshot(worktree: tree, target: target)
         }
-        state.selectedWorktree = Worktree(path: a.path, branch: "main", isMain: true)
+        state.selectedWorktree = Worktree(path: firstRepo.path, branch: "main", isMain: true)
         let late = Task { await state.refreshDiff() }
         await gate.waitForSuspension()
-        let opened = await state.openRepository(at: b)
+        let opened = await state.openRepository(at: secondRepo)
         await gate.resume()
         await late.value
         try #require(opened)
         try annotate(state)
         state.toggleReviewed("A.txt")
-        #expect(state.selectedWorktree?.path == b.path)
+        #expect(state.selectedWorktree?.path == secondRepo.path)
         #expect(state.diffFiles.first?.allLines.last?.content == "b")
         #expect(state.readyToCopy.first?.lineContent == "b")
         #expect(state.reviewedCount == 1)
         #expect(!state.isLoading)
         let fresh = AppState(reviewDirectory: storage)
-        try #require(await fresh.openRepository(at: a))
+        try #require(await fresh.openRepository(at: firstRepo))
         #expect(fresh.comments.isEmpty)
         #expect(fresh.reviewedCount == 0)
     }

@@ -29,7 +29,6 @@ struct DiffReviewView: View {
                 reattachHandler: reattachHandler
             )
             .id(file.id)
-            DiffDraftEditor(state: state)
         }
     }
 }

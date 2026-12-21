@@ -1,118 +1,98 @@
-import Foundation
 import AppKit
 
-// MARK: - Prompt Generator
-
-struct PromptGenerator {
+enum PromptGenerator {
     static func generate(
-        repoName: String,
-        worktree: Worktree,
-        diffTarget: DiffTarget = .workingTree,
-        files: [DiffFile],
-        comments: [LineComment],
-        preamble: String
+        repoName: String, worktree: Worktree, comments: [LineComment], preamble: String,
+        context: PromptContext = .surrounding
     ) -> String {
         guard !comments.isEmpty else { return "" }
-
-        var output = ""
-
-        // Add preamble if non-empty
-        let trimmedPreamble = preamble.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedPreamble.isEmpty {
-            output += "\(trimmedPreamble)\n\n---\n\n"
-        }
-
-        output += """
+        var parts: [String] = []
+        let introduction = preamble.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !introduction.isEmpty { parts.append(introduction) }
+        let count = Set(comments.map(\.filePath)).count
+        parts.append("""
         Repository: \(repoName)
         Branch: \(worktree.branch)
-        Files reviewed: \(files.count) | Comments: \(comments.count)
-
-        ---
-
-        """
-
-        // Group comments by diff target, then by file
-        let commentsByTarget = Dictionary(grouping: comments, by: { $0.diffTarget })
-        let sortedTargets = commentsByTarget.keys.sorted { lhs, rhs in
-            // Uncommitted first, then commits by their order
-            if lhs.isWorkingTree { return true }
-            if rhs.isWorkingTree { return false }
-            return lhs.id < rhs.id
-        }
-
-        for target in sortedTargets {
-            guard let targetComments = commentsByTarget[target] else { continue }
-
-            // Section header for the diff target
-            switch target {
+        Files with feedback: \(count) | Requests: \(comments.count)
+        """)
+        let groups = Dictionary(grouping: comments, by: { $0.diffTarget.id })
+        let targets = groups.keys.sorted { ($0 == "working-tree" ? 0 : 1, $0) < ($1 == "working-tree" ? 0 : 1, $1) }
+        for id in targets {
+            guard let notes = groups[id], let first = notes.first else { continue }
+            switch first.diffTarget {
             case .workingTree:
-                output += "\n# Uncommitted changes\n"
-            case .comparison(let range):
-                output += "\n# Branch: \(range.label) (merge base \(range.mergeBaseID), head \(range.headID))\n"
+                parts.append("# Uncommitted changes" + (first.baseRevision.map { " against \($0)" } ?? ""))
             case .commit(let info):
-                output += "\n# Commit: \(info.shortId) — \(info.summary)\n"
+                parts.append("# Commit \(info.id) — \(info.summary)")
+            case .comparison(let range):
+                parts.append("# Branch \(range.label) (merge base \(range.mergeBaseID), head \(range.headID))")
             }
-
-            let commentsByFile = Dictionary(grouping: targetComments, by: { $0.filePath })
-            let filesWithComments = commentsByFile.keys.sorted()
-
-            for filePath in filesWithComments {
-                guard let fileComments = commentsByFile[filePath]?.sorted(by: {
-                    ($0.startLineNumber ?? 0) < ($1.startLineNumber ?? 0)
-                }) else { continue }
-
-                output += "\n## File: \(filePath)\n"
-
-                for comment in fileComments {
-                    let startLine = comment.startLineNumber ?? 0
-                    let endLine = comment.endLineNumber ?? 0
-                    let rangeStr = startLine == endLine ? "Line \(startLine)" : "Lines \(startLine)-\(endLine)"
-
-                    let lineLabel: String
-                    switch comment.lineType {
-                    case .added:
-                        lineLabel = "\(rangeStr) (added)"
-                    case .removed:
-                        lineLabel = "\(rangeStr) (removed)"
-                    case .context:
-                        lineLabel = rangeStr
-                    }
-
-                    output += "\n### \(lineLabel)\n"
-
-                    // Include surrounding diff context
-                    for contextLine in comment.hunkContext {
-                        let prefix: String
-                        switch contextLine.type {
-                        case .added: prefix = "+ "
-                        case .removed: prefix = "- "
-                        case .context: prefix = "  "
-                        }
-                        output += "> \(prefix)\(contextLine.content)\n"
-                    }
-
-                    // Format comment — use blockquote for multi-line to keep it visually grouped
-                    if comment.text.contains("\n") {
-                        output += "\n**Comment:**\n"
-                        for line in comment.text.components(separatedBy: "\n") {
-                            output += "> \(line)\n"
-                        }
-                        output += "\n"
-                    } else {
-                        output += "\n**Comment:** \(comment.text)\n"
-                    }
-                }
-
-                output += "\n---\n"
+            let files = Dictionary(grouping: notes, by: \.filePath)
+            for path in files.keys.sorted() {
+                parts.append("## " + path.debugDescription)
+                let ordered = (files[path] ?? []).sorted { ($0.startLineNumber ?? 0) < ($1.startLineNumber ?? 0) }
+                parts.append(contentsOf: requests(ordered, context: context))
             }
         }
-
-        return output
+        return parts.joined(separator: "\n\n") + "\n"
     }
 
-    static func copyToClipboard(_ text: String) {
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.setString(text, forType: .string)
+    private struct SourceRow {
+        let line: DiffLine
+        var selected: Bool
+
+        func matches(_ other: Self) -> Bool {
+            line.type == other.line.type && line.oldLineNumber == other.line.oldLineNumber
+                && line.newLineNumber == other.line.newLineNumber
+                && line.content.utf8.elementsEqual(other.line.content.utf8)
+        }
+    }
+
+    private static func requests(_ notes: [LineComment], context: PromptContext) -> [String] {
+        var parts: [String] = []
+        var rows: [SourceRow] = []
+        for note in notes {
+            let selection = Set(note.selectedLines.map(\.id))
+            let source = context == .surrounding ? note.hunkContext : note.selectedLines
+            let next = source.map { SourceRow(line: $0, selected: selection.contains($0.id)) }
+            if context == .surrounding, let first = next.first,
+               let offset = rows.lastIndex(where: { $0.matches(first) }),
+               zip(rows[offset...], next).allSatisfy({ $0.matches($1) }) {
+                // Quotes can have fresh UUIDs after a refresh. Only merge exact
+                // overlaps at the same old/new coordinates and preserve all marks.
+                for (index, row) in next.enumerated() {
+                    if offset + index >= rows.count { rows.append(row) }
+                    else if row.selected { rows[offset + index].selected = true }
+                }
+            } else if context != .none {
+                if !rows.isEmpty { parts.append(excerpt(rows)) }
+                rows = next
+            }
+            let first = note.startLineNumber.map(String.init) ?? "?"
+            let last = note.endLineNumber.map(String.init) ?? first
+            let side = note.selectedLines.first?.newLineNumber == nil ? "old" : "new"
+            let lines = first == last ? "line \(first)" : "lines \(first)–\(last)"
+            let label = String(note.id.uuidString.prefix(8))
+            parts.append("### Request \(label) · \(side) \(lines)\n\(note.text)")
+        }
+        if !rows.isEmpty { parts.append(excerpt(rows)) }
+        return parts
+    }
+
+    private static func excerpt(_ rows: [SourceRow]) -> String {
+        let source = rows.map { row in
+            let mark = row.selected ? ">" : " "
+            let symbol = row.line.type == .added ? "+" : row.line.type == .removed ? "-" : " "
+            return "\(mark)\(symbol) \(row.line.content)"
+        }.joined(separator: "\n")
+        let longest = source.split(whereSeparator: { $0 != "`" }).map(\.count).max() ?? 0
+        let fence = String(repeating: "`", count: max(3, longest + 1))
+        return "Source excerpt (> marks selection)\n\(fence)\n\(source)\n\(fence)"
+    }
+
+    static func copyToClipboard(_ text: String) -> Bool {
+        let board = NSPasteboard.general
+        board.clearContents()
+        return board.setString(text, forType: .string)
     }
 }

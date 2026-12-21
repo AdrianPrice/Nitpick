@@ -19,7 +19,8 @@ final class AppState {
     var errorMessage: String?
     var showCopiedToast = false
     var showPromptPreview = false
-    var previewPromptText = ""
+    var pendingReattachment: UUID?
+    private(set) var loadFailed = false
     var fileFilter: String = ""
     var diffViewMode: DiffViewMode = .unified
     private var progress: [String: [String: String]] = [:]
@@ -32,7 +33,8 @@ final class AppState {
     var reviewIdentity: ReviewIdentity? { store?.identity }
     private var hasUnsavedChanges = false
     private var storageRevision = UUID()
-    private let reviewDirectory: URL
+    private var removalRevision = UUID()
+    let reviewDirectory: URL
     private var request = UUID()
     private var pendingRefresh: Task<Void, Never>?
     private var opening = false
@@ -180,7 +182,7 @@ final class AppState {
         guard let worktree = selectedWorktree else { return }
         let id = beginRequest()
         showPromptPreview = false
-        previewPromptText = ""
+        pendingReattachment = nil
         showCommitSheet = false
         displayedCommit = nil
         diffTarget = target
@@ -208,6 +210,7 @@ final class AppState {
             _ = try await publish(worktree: worktree, target: target, id: id)
         } catch {
             guard request == id else { return }
+            loadFailed = true
             // Never silently substitute HEAD for a selected commit.
             anchors = [:]
             displayedCommit = nil
@@ -223,7 +226,12 @@ final class AppState {
         let snapshot = try await loadSnapshot(worktree, target)
         guard request == id, !Task.isCancelled else { return false }
         if store?.identity != snapshot.identity {
-            let loaded = await ReviewStore.open(directory: reviewDirectory, identity: snapshot.identity)
+            var loaded: ReviewStore.Loaded
+            var revision: UUID
+            repeat {
+                revision = removalRevision
+                loaded = await ReviewStore.open(directory: reviewDirectory, identity: snapshot.identity)
+            } while revision != removalRevision && request == id
             guard request == id, !Task.isCancelled else { return false }
             guard canLeaveSession() else {
                 throw GitService.GitError.commandFailed("Retry saving or export your unsaved review before switching checkouts.")
@@ -237,6 +245,7 @@ final class AppState {
         diffTarget = target
         baseRevision = snapshot.baseRevision
         recentCommits = snapshot.commits
+        loadFailed = false
         diffFiles = snapshot.files
         fingerprints = snapshot.fingerprints
         displayedCommit = snapshot.commit
@@ -263,7 +272,7 @@ final class AppState {
         navigatedCommentId = nil
         scrollToCommentID = nil
         showPromptPreview = false
-        previewPromptText = ""
+        pendingReattachment = nil
         selectFile(nil)
     }
 
@@ -273,6 +282,11 @@ final class AppState {
         return !hasUnsavedChanges
     }
 
+}
+
+// MARK: - Review actions
+
+extension AppState {
     func addComment(on lines: [DiffLine], in file: DiffFile, hunkLines: [DiffLine], text: String) {
         guard let comment = makeComment(on: lines, in: file, text: text) else { return }
         comments.append(comment)
@@ -304,8 +318,8 @@ final class AppState {
     }
 
     func setResolved(_ id: UUID, _ resolved: Bool) {
-        guard let i = comments.firstIndex(where: { $0.id == id }) else { return }
-        comments[i].isResolved = resolved
+        guard let index = comments.firstIndex(where: { $0.id == id }) else { return }
+        comments[index].isResolved = resolved
         saveComments()
     }
 
@@ -314,21 +328,21 @@ final class AppState {
         let copied = comments.indices.filter { versions.contains(comments[$0].version) }
         guard !copied.isEmpty else { return }
         let date = Date()
-        for i in copied {
-            comments[i].lastCopiedAt = date
-            comments[i].lastCopiedVersion = comments[i].version
+        for index in copied {
+            comments[index].lastCopiedAt = date
+            comments[index].lastCopiedVersion = comments[index].version
         }
         saveComments()
     }
 
     func reattach(_ id: UUID, to lines: [DiffLine], in file: DiffFile) {
-        guard let i = comments.firstIndex(where: { $0.id == id }),
-              comments[i].diffTarget.id == diffTarget.id,
-              var replacement = makeComment(id: id, on: lines, in: file, text: comments[i].text)
+        guard let index = comments.firstIndex(where: { $0.id == id }),
+              comments[index].diffTarget.id == diffTarget.id,
+              var replacement = makeComment(id: id, on: lines, in: file, text: comments[index].text)
         else { return }
-        replacement.lastCopiedAt = comments[i].lastCopiedAt
-        replacement.lastCopiedVersion = comments[i].lastCopiedVersion
-        comments[i] = replacement
+        replacement.lastCopiedAt = comments[index].lastCopiedAt
+        replacement.lastCopiedVersion = comments[index].lastCopiedVersion
+        comments[index] = replacement
         anchors[id] = ReviewAnchor(status: .unchanged, context: replacement.hunkContext, lineIDs: replacement.lineIds)
         saveComments()
     }
@@ -346,73 +360,15 @@ final class AppState {
         saveComments()
     }
 
-    private var preamble: String {
-        UserDefaults.standard.string(forKey: "promptPreamble") ?? PromptPreamble.defaultText
-    }
-
     func generatePrompt() {
-        guard let repo = repository, let worktree = selectedWorktree else { return }
-        let prompt = PromptGenerator.generate(
-            repoName: repo.name,
-            worktree: worktree,
-            diffTarget: diffTarget,
-            files: diffFiles,
-            comments: readyToCopy,
-            preamble: preamble
-        )
-        guard !prompt.isEmpty else {
-            errorMessage = "There are no unchanged open comments for this target."
-            return
-        }
-        PromptGenerator.copyToClipboard(prompt)
-        showCopiedToast = true
-
-        // Auto-dismiss toast
-        Task {
-            try? await Task.sleep(for: .seconds(2))
-            showCopiedToast = false
+        guard !showPromptPreview else { return }
+        if !copy(quickPrompt()) {
+            errorMessage = "Unable to copy. Check the current review and try again."
         }
     }
 
     func previewPrompt() {
-        refreshPreviewText()
         showPromptPreview = true
-    }
-
-    func refreshPreviewText() {
-        guard let repo = repository, let worktree = selectedWorktree else { return }
-        previewPromptText = PromptGenerator.generate(
-            repoName: repo.name,
-            worktree: worktree,
-            diffTarget: diffTarget,
-            files: diffFiles,
-            comments: readyToCopy,
-            preamble: preamble
-        )
-    }
-
-    func copyPromptFromPreview() {
-        let preview = previewPromptText
-        refreshPreviewText()
-        guard !preview.isEmpty, preview == previewPromptText else {
-            showPromptPreview = false
-            errorMessage = "The review changed. Check your preview before copying."
-            return
-        }
-        PromptGenerator.copyToClipboard(previewPromptText)
-        showPromptPreview = false
-        showCopiedToast = true
-
-        Task {
-            try? await Task.sleep(for: .seconds(2))
-            showCopiedToast = false
-        }
-    }
-
-    func clearComments() {
-        comments.removeAll()
-        anchors.removeAll()
-        saveComments()
     }
 
     // MARK: - Commit
@@ -535,17 +491,21 @@ final class AppState {
     private func remapCommentsToNewDiff() {
         let byPath = Dictionary(diffFiles.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
         anchors = [:]
-        for i in comments.indices {
-            let note = comments[i]
-            comments[i].lineIds = []
+        for index in comments.indices {
+            let note = comments[index]
+            comments[index].lineIds = []
             guard note.diffTarget.id == diffTarget.id, let file = byPath[note.filePath] else { continue }
             let match = ReviewAnchor.locate(note, in: file, base: baseRevision)
             anchors[note.id] = match
-            comments[i].lineIds = match.lineIDs
+            comments[index].lineIds = match.lineIDs
         }
     }
 
-    // MARK: - Comment Persistence
+}
+
+// MARK: - Comment Persistence
+
+extension AppState {
 
     private var reviewDocument: ReviewDocument? {
         guard let store else { return nil }
@@ -572,6 +532,7 @@ final class AppState {
     }
 
     private func install(_ loaded: ReviewStore.Loaded) {
+        storageRevision = UUID()
         store = loaded.session
         comments = loaded.document?.comments ?? []
         progress = loaded.document?.progress ?? [:]
@@ -615,26 +576,63 @@ final class AppState {
         hasUnsavedChanges = false
     }
 
-    func forgetReview() {
+    struct ForgetConfirmation: Equatable {
+        let identity: ReviewIdentity
+        let revision: UUID
+    }
+
+    var forgetConfirmation: ForgetConfirmation? {
+        guard !isLoading, !isCommitting, let reviewIdentity else { return nil }
+        return ForgetConfirmation(identity: reviewIdentity, revision: storageRevision)
+    }
+
+    func forgetReview(_ confirmation: ForgetConfirmation) {
+        guard confirmation == forgetConfirmation else {
+            errorMessage = "The review changed. Check the current branch and try again."
+            return
+        }
         do {
             try store?.forget()
-            diffDrafts = diffDrafts.filter { $0.key.identity != reviewIdentity }
-            if let owner = reviewIdentity { commitDrafts.removeValue(forKey: owner) }
-            commitMessage = ""
-            storageRevision = UUID()
-            previewPromptText = ""
-            showPromptPreview = false
-            comments = []
-            anchors = [:]
-            progress = [:]
-            hasUnsavedChanges = false
-            reviewWarning = nil
-            recoveryURL = nil
+            clearReview()
         } catch {
             errorMessage = error.localizedDescription
         }
     }
 
+    func reviewsRemoved(_ urls: Set<URL>) {
+        guard !urls.isEmpty else { return }
+        removalRevision = UUID()
+        storageRevision = UUID()
+        func deleted(_ identity: ReviewIdentity) -> Bool {
+            urls.contains(ReviewStore(directory: reviewDirectory, identity: identity).url.standardizedFileURL)
+        }
+        diffDrafts = diffDrafts.filter { $0.key.identity.map(deleted) != true }
+        commitDrafts = commitDrafts.filter { !deleted($0.key) }
+        guard let current = store else { return }
+        if urls.contains(current.url.standardizedFileURL) {
+            store = ReviewStore(directory: reviewDirectory, identity: current.identity)
+            _ = try? store?.load()
+            clearReview()
+        } else if let url = recoveryURL, urls.contains(url.standardizedFileURL) {
+            recoveryURL = nil
+            reviewWarning = nil
+        }
+    }
+
+    private func clearReview() {
+        diffDrafts = diffDrafts.filter { $0.key.identity != reviewIdentity }
+        if let owner = reviewIdentity { commitDrafts.removeValue(forKey: owner) }
+        commitMessage = ""
+        storageRevision = UUID()
+        pendingReattachment = nil
+        showPromptPreview = false
+        comments = []
+        anchors = [:]
+        progress = [:]
+        hasUnsavedChanges = false
+        reviewWarning = nil
+        recoveryURL = nil
+    }
 }
 
 enum DiffViewMode: String, CaseIterable {

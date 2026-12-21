@@ -67,11 +67,8 @@ extension GitService {
                 fingerprints[name] = metadata.fingerprint(file: file, head: head)
             }
             if let initial = commit {
-                do { try validateDisplayedCommit(initial) }
-                catch {
-                    commit = nil
-                    commitBlock = error.localizedDescription
-                }
+                // A known stale result is unsafe for both Commit and Copy.
+                try validateDisplayedCommit(initial)
             }
         }
 

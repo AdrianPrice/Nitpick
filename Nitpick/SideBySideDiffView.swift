@@ -65,6 +65,7 @@ struct SideBySideDiffView: View {
                                     }
                                 }
                             }
+                            EndOfFileNote(hunk: hunk)
                         }
                     }
                 }

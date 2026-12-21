@@ -174,6 +174,13 @@ actor GitService {
             throw GitError.commandFailed("Commit \(commitId) not found")
         }
 
+        if try commit.parents.isEmpty {
+            // SwiftGitX compares a parentless commit to itself. A nil old
+            // tree gives Git the empty-tree comparison without writing objects.
+            return try withRepositoryHandle(repo) { handle in
+                try rootDiff(handle, commitID: commitId)
+            }
+        }
         let diff = try repo.diff(commit: commit)
         return convertDiff(diff)
     }
@@ -201,69 +208,12 @@ actor GitService {
         }
     }
 
-    private func writableRepo(at path: String) throws -> GitRepo {
+    func writableRepo(at path: String) throws -> GitRepo {
         let repo = try openRepo(at: URL(fileURLWithPath: path))
         if let reason = commitUnavailableReason(for: repo) {
             throw GitError.commitFailed(reason)
         }
         return repo
-    }
-
-    /// Let libgit2 locate the local config, including for relative or separate gitdirs.
-    func ensureIdentity(name: String, email: String, worktreePath: String) throws {
-        let repo = try writableRepo(at: worktreePath)
-        do {
-            try repo.config.set("user.name", to: name)
-            try repo.config.set("user.email", to: email)
-        } catch {
-            throw GitError.commitFailed(error.message)
-        }
-    }
-
-    func stageFiles(paths: [String], worktreePath: String) throws {
-        guard !paths.isEmpty else { return }
-        let repo = try writableRepo(at: worktreePath)
-        let currentPaths = Set(try status(in: repo).map { $0.0 })
-        var selected = Set(paths)
-        guard selected.isSubset(of: currentPaths) else {
-            throw GitError.stagingFailed("The file list changed. Refresh and review your selection.")
-        }
-
-        // SwiftGitX's single-file add bypasses ignores. Its bulk add can expand
-        // filenames as patterns in libgit2 2.0. Filter the eligible changes by
-        // literal path in the synchronous callback, then write the index once.
-        try withRepositoryHandle(repo) { handle in
-            var index: OpaquePointer?
-            guard git_repository_index(&index, handle) == 0, let index else {
-                throw GitError.stagingFailed("Could not open the Git index.")
-            }
-            defer { git_index_free(index) }
-
-            let result = withUnsafeMutablePointer(to: &selected) { selection in
-                git_index_add_all(index, nil, 0, { path, _, payload in
-                    guard let path, let payload else { return -1 }
-                    let paths = payload.assumingMemoryBound(to: Set<String>.self).pointee
-                    return paths.contains(String(cString: path)) ? 0 : 1
-                }, selection)
-            }
-            guard result == 0, git_index_write(index) == 0 else {
-                let message = git_error_last().map { String(cString: $0.pointee.message) }
-                throw GitError.stagingFailed(message ?? "Could not update the Git index.")
-            }
-        }
-    }
-
-    /// Create a commit with the current index (staged files).
-    @discardableResult
-    func commit(message: String, worktreePath: String) throws -> String {
-        let repo = try writableRepo(at: worktreePath)
-
-        do {
-            let commit = try repo.commit(message: message)
-            return commit.id.hex
-        } catch {
-            throw GitError.commitFailed(error.message)
-        }
     }
 
     // MARK: - Helpers
@@ -308,6 +258,7 @@ actor GitService {
     }
 
     private func mapStatus(_ statuses: [StatusEntry.Status]) -> FileStatus {
+        if statuses.contains(.conflicted) { return .conflicted }
         // Check for untracked first (workingTreeNew without indexNew)
         if statuses.contains(.workingTreeNew) && !statuses.contains(.indexNew) {
             return .untracked
@@ -353,23 +304,35 @@ actor GitService {
                 var oldLineNum = patchHunk.oldStart
                 var newLineNum = patchHunk.newStart
 
+                var missingOldLF = false
+                var missingNewLF = false
                 for patchLine in patchHunk.lines {
                     let lineType: DiffLineType
                     var oldNum: Int? = nil
                     var newNum: Int? = nil
 
                     switch patchLine.type {
-                    case .context, .contextEOF:
+                    case .contextEOF:
+                        missingOldLF = true
+                        missingNewLF = true
+                        continue
+                    case .additionEOF: // The old side lacked its final newline.
+                        missingOldLF = true
+                        continue
+                    case .deletionEOF:
+                        missingNewLF = true
+                        continue
+                    case .context:
                         lineType = .context
                         oldNum = oldLineNum
                         newNum = newLineNum
                         oldLineNum += 1
                         newLineNum += 1
-                    case .addition, .additionEOF:
+                    case .addition:
                         lineType = .added
                         newNum = newLineNum
                         newLineNum += 1
-                    case .deletion, .deletionEOF:
+                    case .deletion:
                         lineType = .removed
                         oldNum = oldLineNum
                         oldLineNum += 1
@@ -403,7 +366,8 @@ actor GitService {
                     newStart: patchHunk.newStart,
                     newCount: patchHunk.newLines,
                     header: headerContext,
-                    lines: lines
+                    lines: lines,
+                    eofNote: Self.eofNote(old: missingOldLF, new: missingNewLF)
                 ))
             }
 
@@ -423,6 +387,7 @@ actor GitService {
         case .deleted: return .deleted
         case .modified: return .modified
         case .renamed: return .renamed
+        case .conflicted: return .conflicted
         default: return .modified
         }
     }

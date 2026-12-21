@@ -119,6 +119,7 @@ struct UnifiedDiffView: View {
                                     commentEditorView()
                                 }
                             }
+                            EndOfFileNote(hunk: hunk)
                         }
                     }
                 }

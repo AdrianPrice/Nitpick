@@ -32,6 +32,10 @@ key="$work/AuthKey.p8"
 trap 'rm -f "$key"' EXIT
 printf '%s\n' "$private_key" > "$key"
 unset private_key
+
+# The key and its directory are already private (0600 and 0700). Xcode must
+# create package contents that standard users can read after installation.
+umask 022
 xcodebuild -exportArchive -archivePath "$archive" -exportOptionsPlist "$options" \
   -exportPath "$work/export" -allowProvisioningUpdates \
   -authenticationKeyPath "$key" -authenticationKeyID "$ASC_KEY_ID" \

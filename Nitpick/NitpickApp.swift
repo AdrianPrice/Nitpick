@@ -189,7 +189,7 @@ struct ReviewCommands: Commands {
                 state?.generatePrompt()
             }
             .keyboardShortcut("c", modifiers: [.command, .shift])
-            .disabled(state?.readyToCopy.isEmpty != false || state?.loadFailed == true)
+            .disabled(state?.readyToCopy.isEmpty != false || state?.loadFailed == true || state?.showPromptPreview == true)
 
             Divider()
 

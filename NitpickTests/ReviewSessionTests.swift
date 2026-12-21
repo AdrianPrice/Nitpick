@@ -87,7 +87,8 @@ struct ReviewSessionTests {
         #expect(state.diffDraft == nil)
         #expect(state.commitMessage.isEmpty)
         state.diffDraft = DiffDraft(path: "A.txt", lines: [], text: "replacement")
-        state.forgetReview()
+        let token = try #require(state.forgetConfirmation)
+        state.forgetReview(token)
         #expect(state.diffDraft == nil)
     }
 
@@ -99,7 +100,11 @@ struct ReviewSessionTests {
         let state = AppState(reviewDirectory: storage)
         try #require(await state.openRepository(at: repo))
         try annotate(state)
+        let old = try #require(state.forgetConfirmation)
         state.toggleReviewed("A.txt")
+        state.forgetReview(old)
+        #expect(state.comments.count == 1)
+        #expect(state.reviewedCount == 1)
         state.reviewsRemoved(try ReviewCleanup.clear(directory: storage))
         #expect(state.quickPrompt().text.isEmpty)
         #expect(state.reviewedCount == 0)

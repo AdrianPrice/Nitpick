@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 struct ContentView: View {
     @State var state = AppState()
     @State private var showClearConfirmation = false
+    @State private var confirmation: AppState.ForgetConfirmation?
     @State private var showError = false
     @State private var activeSecurityScopedURL: URL?
     @Environment(\.colorScheme) private var colorScheme
@@ -77,11 +78,11 @@ struct ContentView: View {
         .onChange(of: state.errorMessage) { _, newValue in
             showError = newValue != nil
         }
-        .alert("Forget this review?", isPresented: $showClearConfirmation) {
-            Button("Forget Review", role: .destructive) { state.forgetReview() }
+        .alert("Forget this review?", isPresented: $showClearConfirmation, presenting: confirmation) { token in
+            Button("Forget Review", role: .destructive) { state.forgetReview(token) }
             Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Delete comments, drafts and progress for every target in the current checkout and branch? This cannot be undone.")
+        } message: { token in
+            Text("Delete comments, drafts and progress for every target on \(token.identity.branch) in \(token.identity.checkout)? This cannot be undone.")
         }
         .onReceive(NotificationCenter.default.publisher(for: .reviewsRemoved)) { notification in
             if let urls = notification.object as? Set<URL> { state.reviewsRemoved(urls) }
@@ -311,8 +312,11 @@ struct ContentView: View {
 
             if state.repository != nil {
                 Menu {
-                    Button("Forget This Review…", role: .destructive) { showClearConfirmation = true }
-                        .disabled(state.isLoading || state.isCommitting)
+                    Button("Forget This Review…", role: .destructive) {
+                        confirmation = state.forgetConfirmation
+                        showClearConfirmation = confirmation != nil
+                    }
+                    .disabled(state.forgetConfirmation == nil)
                 } label: {
                     Label("Review Options", systemImage: "ellipsis.circle")
                 }

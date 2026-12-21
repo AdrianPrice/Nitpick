@@ -361,6 +361,7 @@ extension AppState {
     }
 
     func generatePrompt() {
+        guard !showPromptPreview else { return }
         if !copy(quickPrompt()) {
             errorMessage = "Unable to copy. Check the current review and try again."
         }
@@ -531,6 +532,7 @@ extension AppState {
     }
 
     private func install(_ loaded: ReviewStore.Loaded) {
+        storageRevision = UUID()
         store = loaded.session
         comments = loaded.document?.comments ?? []
         progress = loaded.document?.progress ?? [:]
@@ -574,7 +576,21 @@ extension AppState {
         hasUnsavedChanges = false
     }
 
-    func forgetReview() {
+    struct ForgetConfirmation: Equatable {
+        let identity: ReviewIdentity
+        let revision: UUID
+    }
+
+    var forgetConfirmation: ForgetConfirmation? {
+        guard !isLoading, !isCommitting, let reviewIdentity else { return nil }
+        return ForgetConfirmation(identity: reviewIdentity, revision: storageRevision)
+    }
+
+    func forgetReview(_ confirmation: ForgetConfirmation) {
+        guard confirmation == forgetConfirmation else {
+            errorMessage = "The review changed. Check the current branch and try again."
+            return
+        }
         do {
             try store?.forget()
             clearReview()

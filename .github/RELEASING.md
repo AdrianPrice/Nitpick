@@ -66,6 +66,33 @@ scheduled workflow and accepts no commit or version override.
 gh api -X POST repos/AdrianPrice/Nitpick/dispatches -f event_type=retry-app-store-queue
 ```
 
+### Recover from a cloud signing permission error
+
+Apple can allow version checks while denying distribution signing. For unattended
+releases, check the `app-store` team key's [cloud signing access](https://developer.apple.com/help/account/certificates/cloud-managed-certificates/).
+If the exact build already appears in App Store Connect, skip the upload below.
+
+To recover a single release, sign in to Xcode on a Mac with distribution access
+for team `S462J4M5ZT`. Verify the failed **Mac App Store** run came from this
+repository's `main` branch, the archive job succeeded and the artifact name
+matches the queued PR's full merge SHA. The archive expires after one day.
+From a trusted checkout of `main`, set `RUN_ID`, `MERGE_SHA`, `VERSION` and
+`BUILD_NUMBER` from that run. This command allows Xcode to update provisioning
+and upload the verified build using your signed-in account.
+
+```sh
+dir=$(mktemp -d) &&
+gh run download "${RUN_ID:?}" --repo AdrianPrice/Nitpick \
+  --name "nitpick-${MERGE_SHA:?}" --dir "$dir" &&
+RUNNER_TEMP="$dir" VERSION="${VERSION:?}" BUILD_NUMBER="${BUILD_NUMBER:?}" \
+  .github/scripts/upload.sh --xcode-account
+```
+
+Once that version and build appear in App Store Connect, use the queue retry
+command above. A fresh run checks Apple's records again, skips signing and waits
+for processing before creating the version and submitting it for review. Avoid
+rerunning only the failed job, which reuses the original upload plan.
+
 ## Offline tests
 
 Run the offline release tests with `ruby .github/scripts/app_store_test.rb`.

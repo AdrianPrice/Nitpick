@@ -81,9 +81,13 @@ final class AppState {
             loadComments()
             errorMessage = nil
 
-            // Auto-select first worktree
-            if let first = worktrees.first {
-                selectWorktree(first)
+            // Select the worktree that was opened; the list also includes its siblings
+            let openedPath = url.resolvingSymlinksInPath().path
+            let opened = worktrees.first {
+                URL(fileURLWithPath: $0.path).resolvingSymlinksInPath().path == openedPath
+            }
+            if let opened = opened ?? worktrees.first {
+                selectWorktree(opened)
             }
         } catch {
             errorMessage = error.localizedDescription

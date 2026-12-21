@@ -74,12 +74,8 @@ final class AppState {
 
     func openRepository(at url: URL) async {
         let path = url.path
-        guard await gitService.isGitRepository(at: path) else {
-            errorMessage = "Not a git repository: \(path)"
-            return
-        }
-
         do {
+            try await gitService.validateRepository(at: path)
             let worktrees = try await gitService.listWorktrees(repoPath: path)
             repository = Repository(path: path, worktrees: worktrees)
             loadComments()

@@ -6,7 +6,7 @@
 //
 
 import Testing
-@testable import Diff_Prompter
+@testable import Nitpick
 
 struct Diff_PrompterTests {
 

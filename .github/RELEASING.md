@@ -1,8 +1,9 @@
 # Mac App Store releases
 
 The [Mac App Store workflow](https://github.com/AdrianPrice/Nitpick/actions/workflows/app-store.yml)
-queues each pull request merged into `main`. Direct pushes and unmerged PRs do not
-trigger a submission. Apple releases the update automatically after approval.
+checks pushes to `main` against GitHub's merged PRs. It queues a release only
+when the pushed commit matches the PR's merge commit on `main`, including
+merges from forks. Apple releases the update automatically after approval.
 
 ## Before merging
 
@@ -50,7 +51,21 @@ gh secret set ASC_PRIVATE_KEY --repo AdrianPrice/Nitpick --env app-store < "$HOM
 
 Choose **Run workflow** on `main` to check read access and build an archive.
 Uncheck **Also build and verify the macOS archive** for a quick connection check.
-Manual runs never queue, upload or submit a version. Signing and submission
+These manual checks never queue, upload or submit a version. Signing and submission
 permissions can only be confirmed during a real release.
+
+## Retry a release
+
+Check the merged PR for the `app-store-queued` label. If the original trigger
+failed before queuing the PR, add that label to the merged PR first. To process
+the oldest queued merge immediately, run the command below. This can upload a
+build and submit it to Apple. It uses the same queue and version checks as the
+scheduled workflow and accepts no commit or version override.
+
+```sh
+gh api -X POST repos/AdrianPrice/Nitpick/dispatches -f event_type=retry-app-store-queue
+```
+
+## Offline tests
 
 Run the offline release tests with `ruby .github/scripts/app_store_test.rb`.

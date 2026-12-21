@@ -1,9 +1,11 @@
 name: Mac App Store
 
 on:
-  pull_request_target:
+  push:
     branches: [main]
-    types: [closed]
+  # Process the existing queue immediately, without accepting a ref or build input.
+  repository_dispatch:
+    types: [retry-app-store-queue]
   # Pick up the next merge when Apple finishes reviewing a previous version.
   schedule:
     - cron: '23 */3 * * *'
@@ -24,9 +26,7 @@ concurrency:
 
 jobs:
   queue:
-    if: >-
-      github.repository == 'AdrianPrice/Nitpick' && github.ref == 'refs/heads/main' &&
-      (github.event_name != 'pull_request_target' || github.event.pull_request.merged == true)
+    if: github.repository == 'AdrianPrice/Nitpick' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -39,23 +39,42 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
-      - name: Queue the merged PR, including merges from forks
-        if: github.event_name == 'pull_request_target'
-        env:
-          PR: ${{ github.event.pull_request.number }}
-        run: gh api --silent -X POST "repos/$GH_REPO/issues/$PR/labels" -f 'labels[]=app-store-queued'
-
-      - name: Select the oldest merged PR still waiting
+      - name: Queue verified merges and select the oldest waiting PR
         id: next
+        shell: bash
         run: |
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
             exit 0
           fi
+
+          # A push can be a direct commit. Only accept GitHub's recorded merge
+          # of a PR into this repository's main branch, including PRs from forks.
+          merged='[]'
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            for delay in 0 3 6; do
+              sleep "$delay"
+              merged=$(gh api "repos/$GH_REPO/commits/$GITHUB_SHA/pulls" |
+                jq -c --arg repo "$GH_REPO" --arg sha "$GITHUB_SHA" '
+                  [.[] | select(.base.repo.full_name == $repo and .base.ref == "main"
+                    and .merged_at != null and .merge_commit_sha == $sha)
+                    | {number, mergedAt: .merged_at, mergeCommit: {oid: .merge_commit_sha}}]')
+              [[ "$merged" == '[]' ]] || break
+            done
+            if [[ "$merged" == '[]' ]]; then
+              echo "No merged PR at $GITHUB_SHA. Skipping release."
+              exit 0
+            fi
+            pr=$(jq -er 'if length == 1 then .[0].number else error("Ambiguous merge") end' <<< "$merged")
+            gh api --silent -X POST "repos/$GH_REPO/issues/$pr/labels" -f 'labels[]=app-store-queued'
+          fi
+
+          # GitHub search can lag behind the label write. Include the verified
+          # merge in this run even if it has not been indexed yet.
           gh pr list --base main --state merged --label app-store-queued --limit 1000 \
-            --json number,mergeCommit,mergedAt \
-            --jq 'sort_by(.mergedAt, .number) | first | select(. != null) |
-              "pr=\(.number)\nsha=\(.mergeCommit.oid)"' >> "$GITHUB_OUTPUT"
+            --json number,mergeCommit,mergedAt |
+            jq -r --argjson merged "$merged" '(. + $merged) | sort_by(.mergedAt, .number)
+              | first | select(. != null) | "pr=\(.number)\nsha=\(.mergeCommit.oid)"' >> "$GITHUB_OUTPUT"
 
   plan:
     needs: queue

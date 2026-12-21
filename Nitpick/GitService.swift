@@ -282,7 +282,7 @@ actor GitService {
 
     // MARK: - Diff Conversion
 
-    private func convertDiff(_ diff: SwiftGitX.Diff) -> [DiffFile] {
+    func convertDiff(_ diff: SwiftGitX.Diff) -> [DiffFile] {
         var files: [DiffFile] = []
 
         for patch in diff.patches {

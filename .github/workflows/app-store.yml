@@ -78,7 +78,9 @@ jobs:
 
   plan:
     needs: queue
-    if: needs.queue.outputs.sha != ''
+    if: >-
+      needs.queue.outputs.sha != '' &&
+      (github.event_name == 'workflow_dispatch' || vars.NITPICK_RELEASE_HOLD != 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     environment: app-store
@@ -108,13 +110,22 @@ jobs:
           ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
         run: ruby .github/scripts/app_store.rb plan
 
-  archive:
+  verify:
     needs: [queue, plan]
+    if: >-
+      github.event_name != 'workflow_dispatch' &&
+      (needs.plan.outputs.action == 'upload' || needs.plan.outputs.action == 'resume')
+    uses: ./.github/workflows/checks.yml
+    with:
+      revision: ${{ needs.queue.outputs.sha }}
+
+  archive:
+    needs: [queue, plan, verify]
     if: >-
       !cancelled() && needs.queue.result == 'success' &&
       ((github.event_name == 'workflow_dispatch' && inputs.build_archive) ||
        (github.event_name != 'workflow_dispatch' && needs.plan.result == 'success' &&
-        needs.plan.outputs.action == 'upload'))
+        needs.verify.result == 'success' && needs.plan.outputs.action == 'upload'))
     runs-on: macos-26
     timeout-minutes: 30
     steps:
@@ -171,10 +182,11 @@ jobs:
         run: .github/scripts/upload.sh
 
   submit:
-    needs: [queue, plan, upload]
+    needs: [queue, plan, verify, upload]
     if: >-
       !cancelled() && github.event_name != 'workflow_dispatch' &&
       needs.plan.result == 'success' &&
+      needs.verify.result == 'success' &&
       (needs.plan.outputs.action == 'resume' ||
        (needs.plan.outputs.action == 'upload' && needs.upload.result == 'success'))
     runs-on: ubuntu-latest

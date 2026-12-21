@@ -15,6 +15,29 @@ struct ContentView: View {
         } detail: {
             detailView
         }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if let warning = state.reviewWarning {
+                HStack {
+                    Label(warning, systemImage: "exclamationmark.triangle")
+                    Spacer()
+                    if let url = state.recoveryURL, FileManager.default.fileExists(atPath: url.path) {
+                        Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                    }
+                    Button("Retry") { Task { await state.retryReviewStorage() } }
+                    Button("Export Review…") {
+                        let panel = NSSavePanel()
+                        panel.nameFieldStringValue = "Nitpick review.json"
+                        panel.allowedContentTypes = [.json]
+                        if panel.runModal() == .OK, let url = panel.url {
+                            do { try state.exportReview(to: url) }
+                            catch { state.errorMessage = error.localizedDescription }
+                        }
+                    }
+                }
+                .padding(8)
+                .background(.yellow.opacity(0.15))
+            }
+        }
         .navigationTitle(state.repository?.name ?? "Nitpick")
         .toolbar {
             toolbarContent
@@ -90,7 +113,11 @@ struct ContentView: View {
                 fileHeaderBar(file)
                 Divider()
 
-                if file.isBinary {
+                if let reason = file.previewUnavailableReason {
+                    ContentUnavailableView("Preview Unavailable", systemImage: "doc",
+                                           description: Text(reason))
+                        .frame(maxHeight: .infinity)
+                } else if file.isBinary {
                     ContentUnavailableView(
                         "Binary File",
                         systemImage: "doc.zipper",
@@ -283,8 +310,9 @@ struct ContentView: View {
                 Button {
                     state.openCommitSheet()
                 } label: {
-                    Label("Select Files...", systemImage: "checklist")
+                    Label("Choose Files to Commit…", systemImage: "checklist")
                 }
+                .disabled(state.isCommitting || state.isLoading || state.diffFiles.isEmpty)
                 .help("Choose specific files to commit")
             }
         }
@@ -315,27 +343,23 @@ struct ContentView: View {
         panel.message = "Select a git repository root directory"
 
         if panel.runModal() == .OK, let url = panel.url {
-            releaseSecurityScopedResource()
-            Task {
-                await state.openRepository(at: url)
-                saveLastRepo(url)
-            }
+            Task { await replaceRepository(url) }
         }
     }
 
     private func handleDrop(_ providers: [NSItemProvider]) {
-        for provider in providers {
-            provider.loadItem(forTypeIdentifier: "public.file-url", options: nil) { item, _ in
-                if let data = item as? Data,
-                   let url = URL(dataRepresentation: data, relativeTo: nil) {
-                    Task { @MainActor in
-                        releaseSecurityScopedResource()
-                        await state.openRepository(at: url)
-                        saveLastRepo(url)
-                    }
-                }
+        providers.first?.loadItem(forTypeIdentifier: "public.file-url", options: nil) { item, _ in
+            if let data = item as? Data,
+               let url = URL(dataRepresentation: data, relativeTo: nil) {
+                Task { @MainActor in await replaceRepository(url) }
             }
         }
+    }
+
+    private func replaceRepository(_ url: URL) async {
+        guard await state.openRepository(at: url) else { return }
+        releaseSecurityScopedResource()
+        saveLastRepo(url)
     }
 
     private func releaseSecurityScopedResource() {
@@ -352,8 +376,10 @@ struct ContentView: View {
                 relativeTo: nil
             )
             UserDefaults.standard.set(bookmarkData, forKey: "lastRepoBookmark")
+            UserDefaults.standard.removeObject(forKey: "lastRepoPath")
         } catch {
             // Fallback: save path (won't work under sandbox on relaunch but keeps old behavior)
+            UserDefaults.standard.removeObject(forKey: "lastRepoBookmark")
             UserDefaults.standard.set(url.path, forKey: "lastRepoPath")
         }
     }
@@ -373,14 +399,15 @@ struct ContentView: View {
             }
 
             guard url.startAccessingSecurityScopedResource() else { return }
-            activeSecurityScopedURL = url
-
-            // If the bookmark was stale, re-save it
-            if isStale {
-                saveLastRepo(url)
+            Task {
+                guard await state.openRepository(at: url) else {
+                    url.stopAccessingSecurityScopedResource()
+                    return
+                }
+                releaseSecurityScopedResource()
+                activeSecurityScopedURL = url
+                if isStale { saveLastRepo(url) }
             }
-
-            Task { await state.openRepository(at: url) }
             return
         }
 
@@ -402,6 +429,7 @@ struct ContentView: View {
         case .deleted: return .red
         case .renamed: return .blue
         case .untracked: return .gray
+        case .conflicted: return .red
         }
     }
 }

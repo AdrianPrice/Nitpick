@@ -85,7 +85,7 @@ private struct DiffRows: View {
                                 row(index)
                                     .id(DiffRowID(index: index))
                             }
-                            // Integration: EndOfFileNote(hunk: file.hunks[hunk])
+                            EndOfFileNote(hunk: file.hunks[hunk])
                         }
                     }
                 }

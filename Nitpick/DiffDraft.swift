@@ -145,6 +145,7 @@ private struct DraftForm: View {
             HStack {
                 TextField(draft.editing == nil ? "Add a comment..." : "Edit comment...", text: $draft.text, axis: .vertical)
                     .lineLimit(1...5)
+                    .accessibilityIdentifier("review.draft")
                     .focused($focused)
                     .onAppear { focused = true }
                     .onKeyPress(.return) {

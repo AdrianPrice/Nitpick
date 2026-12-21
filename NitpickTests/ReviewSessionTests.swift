@@ -212,7 +212,7 @@ struct ReviewSessionTests {
         let repo = root.appending(path: "checkout")
         _ = try await seed(repo)
         try put("new\n", repo.appending(path: "A.txt"))
-        let identity = try ReviewIdentity(checkout: repo.path, branch: "main")
+        let identity = try ReviewIdentity(checkout: repo.path, branch: "main", gitDirectory: repo.appending(path: ".git"))
         let store = ReviewStore(directory: storage, identity: identity)
         try put("older", store.legacyURL)
         let state = AppState(reviewDirectory: storage)
@@ -343,7 +343,7 @@ struct ReviewSessionTests {
         try put("main only\n", repo.appending(path: "A.txt"))
         let state = AppState(reviewDirectory: storage)
         try #require(await state.openRepository(at: repo))
-        let identity = try ReviewIdentity(checkout: repo.path, branch: "main")
+        let identity = try ReviewIdentity(checkout: repo.path, branch: "main", gitDirectory: repo.appending(path: ".git"))
         let store = ReviewStore(directory: storage, identity: identity)
         try put("external change", store.url)
         try annotate(state)
@@ -375,4 +375,40 @@ private actor SnapshotGate {
     }
 
     func resume() { snapshot?.resume() }
+}
+
+extension ReviewSessionTests {
+    @Test func replacingOnlyGitMetadataCannotInheritAReviewOrConfirmACommit() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let repo = root.appending(path: "checkout")
+        _ = try await seed(repo)
+        try put("changed\n", repo.appending(path: "A.txt"))
+        let state = AppState(reviewDirectory: storage)
+        try #require(await state.openRepository(at: repo))
+        try annotate(state)
+        state.commitMessage = "private draft"
+        state.diffDraft = DiffDraft(path: "A.txt", lines: [], text: "private note")
+        let identity = try #require(state.reviewIdentity)
+        let plan = try await git.commitSnapshot(worktreePath: repo.path)
+        // Keep branch, commit, files, index and working directory identical.
+        let original = root.appending(path: "original.git")
+        let metadata = repo.appending(path: ".git")
+        try FileManager.default.moveItem(at: metadata, to: original)
+        try FileManager.default.copyItem(at: original, to: metadata)
+        await #expect(throws: GitService.GitError.self) { try await git.validateDisplayedCommit(plan) }
+        await state.refreshDiff()
+        try #require(state.errorMessage == nil)
+        #expect(state.reviewIdentity != identity)
+        #expect(state.comments.isEmpty)
+        #expect(state.diffDraft == nil)
+        #expect(state.commitMessage.isEmpty)
+        // Restore the original Git directory and recover its review.
+        try FileManager.default.moveItem(at: metadata, to: root.appending(path: "replacement.git"))
+        try FileManager.default.moveItem(at: original, to: metadata)
+        await state.refreshDiff()
+        #expect(state.reviewIdentity == identity)
+        #expect(state.comments.count == 1)
+        #expect(state.diffDraft?.text == "private note")
+        #expect(state.commitMessage == "private draft")
+    }
 }

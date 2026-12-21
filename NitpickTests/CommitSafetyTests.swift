@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import SwiftGitX
+import libgit2
 @testable import Nitpick
 
 @MainActor
@@ -180,5 +181,59 @@ struct CommitSafetyTests {
         #expect(file.allLines.compactMap(\.newLineNumber) == [1])
         #expect(file.addedCount == 1 && file.removedCount == 1)
         #expect((file.hunks.first?.eofNote != nil) == (!oldLF || !newLF))
+    }
+}
+
+extension CommitSafetyTests {
+    @Test func largeUntrackedFileByItselfDoesNotEnterCommitPreparation() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        try await seed()
+        try put(String(repeating: "x", count: 1_048_577), "large.txt")
+        let state = AppState(reviewDirectory: root.appending(path: ".git/test-reviews"))
+        try #require(await state.openRepository(at: root))
+        #expect(state.commitUnavailableReason?.contains("over 1 MiB") == true)
+        #expect(state.diffFiles.first?.previewUnavailableReason != nil)
+        #expect(state.diffFiles.first?.hunks.isEmpty == true)
+    }
+
+    @Test func symbolicBranchIsReviewOnly() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        try await seed()
+        try put("work\n", "A.txt")
+        try put("ref: refs/heads/main\n", ".git/refs/heads/alias")
+        try put("ref: refs/heads/alias\n", ".git/HEAD")
+        let before = try protectedFiles()
+        let state = AppState(reviewDirectory: root.appending(path: ".git/test-reviews"))
+        try #require(await state.openRepository(at: root))
+        #expect(state.diffFiles.map(\.path) == ["A.txt"])
+        #expect(state.commitUnavailableReason?.contains("symbolic branch") == true)
+        state.openCommitSheet()
+        #expect(!state.showCommitSheet)
+        #expect(try protectedFiles() == before)
+    }
+}
+
+private extension GitService {
+    func tryInstallingInitialBranch(at root: URL, commit: String, author: CommitIdentity) throws {
+        try withRepositoryHandle(SwiftGitX.Repository.open(at: root)) { handle in
+            var objectID = git_oid()
+            try #require(git_oid_from_string(&objectID, commit, git_repository_oid_type(handle)) == 0)
+            try createInitialBranch(handle, name: "refs/heads/main", commit: &objectID, identity: author)
+        }
+    }
+}
+
+extension CommitSafetyTests {
+    @Test func initialBranchCreationCannotOverwriteAnotherWriter() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let candidate = try await seed()
+        try put("external commit\n", "A.txt")
+        try await git.stageFiles(paths: ["A.txt"], worktreePath: root.path)
+        _ = try await git.commit(message: "Other writer", worktreePath: root.path)
+        let before = try protectedFiles()
+        await #expect(throws: GitService.GitError.self) {
+            try await git.tryInstallingInitialBranch(at: root, commit: candidate, author: identity)
+        }
+        #expect(try protectedFiles() == before)
     }
 }

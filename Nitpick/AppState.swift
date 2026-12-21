@@ -348,7 +348,8 @@ extension AppState {
     }
 
     func updateComment(_ commentId: UUID, text: String) {
-        guard let index = comments.firstIndex(where: { $0.id == commentId }), comments[index].text != text else { return }
+        guard let index = comments.firstIndex(where: { $0.id == commentId }),
+              !comments[index].text.utf8.elementsEqual(text.utf8) else { return }
         comments[index].text = text
         comments[index].version = UUID()
         saveComments()

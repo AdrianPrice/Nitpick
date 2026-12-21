@@ -66,7 +66,7 @@ In **Nitpick → Settings → Git Identity**, enter a name and email. From **Unc
 
 Nitpick validates the checkout and prepares a separate Git index. It writes a local commit with that identity, advances the branch and updates the index. It leaves your Git identity settings alone and never pushes. If the checkout changes, refresh and review the selection again.
 
-Use Git for partial staging, conflicts, unfinished Git operations, detached HEAD or unsupported files. Existing staged changes block a Nitpick commit. Linked reftable worktrees are review-only because libgit2 2.0 can write their HEAD reflog to the main checkout. If the app reports that a commit succeeded but the index update failed, check `git log -1` and `git status` before retrying.
+Use Git for partial staging, conflicts, unfinished Git operations, detached HEAD, symbolic branch aliases or unsupported files. If an untracked file exceeds 1 MiB, Nitpick skips the preview and pauses committing in that checkout until you handle the file with Git or ignore it. Existing staged changes block a Nitpick commit. Linked reftable worktrees are review-only because libgit2 2.0 can write their HEAD reflog to the main checkout. If the app reports that a commit succeeded but the index update failed, check `git log -1` and `git status` before retrying.
 
 ## Keyboard shortcuts
 

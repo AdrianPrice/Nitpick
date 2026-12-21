@@ -38,15 +38,21 @@ extension GitService {
                   String(cString: target).hasPrefix("refs/heads/") else {
                 throw GitError.commitFailed("HEAD is detached. Use Git to commit or check out a branch.")
             }
-            var id = git_oid()
+            // An alias under refs/heads can redirect a write to a different branch.
+            // Only a direct branch or a genuinely missing first branch is writable.
+            let branchRef = String(cString: target)
+            var branch: OpaquePointer?
+            let lookup = git_reference_lookup(&branch, handle, target)
+            defer { git_reference_free(branch) }
             let parent: String?
-            if git_repository_head_unborn(handle) == 1 {
+            if lookup == GIT_ENOTFOUND.rawValue && git_repository_head_unborn(handle) == 1 {
                 parent = nil
             } else {
-                guard git_reference_name_to_id(&id, handle, "HEAD") == 0 else {
-                    throw GitError.commitFailed("Cannot verify the current commit.")
+                guard lookup == 0, let branch, git_reference_type(branch) == GIT_REFERENCE_DIRECT,
+                      let id = git_reference_target(branch) else {
+                    throw GitError.commitFailed("Cannot verify a direct branch. Use Git to commit on a symbolic branch.")
                 }
-                parent = String(cString: git_oid_tostr_s(&id))
+                parent = String(cString: git_oid_tostr_s(id))
             }
             guard let indexPath = git_index_path(index) else {
                 throw GitError.commitFailed("Cannot locate the Git index.")
@@ -73,6 +79,9 @@ extension GitService {
                 guard lstat(absolute, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else {
                     throw GitError.commitFailed("Use Git to commit links, submodules or special files (\(path)).")
                 }
+                if entry.status.contains(.workingTreeNew), info.st_size > 1_048_576 {
+                    throw GitError.commitFailed("Untracked file over 1 MiB (\(path)). Use Git to commit or ignore it.")
+                }
                 var blob = git_oid()
                 guard git_repository_hashfile(&blob, handle, path, GIT_OBJECT_BLOB, nil) == 0 else {
                     throw GitError.commitFailed("Cannot verify \(path). Refresh and review it again.")
@@ -81,8 +90,11 @@ extension GitService {
                                       inode: info.st_ino, seconds: info.st_ctimespec.tv_sec,
                                       nanos: info.st_ctimespec.tv_nsec)
             }
+            let name = String(branchRef.dropFirst("refs/heads/".count))
+            let identity = try ReviewIdentity(checkout: root.path, branch: name, gitDirectory: repo.path)
             return CommitSnapshot(worktreePath: root.path, gitDirectory: repo.path.resolvingSymlinksInPath().path,
-                                  branchRef: String(cString: target), parent: parent, indexDigest: digest, changes: changes)
+                                  reviewIdentity: identity, branchRef: branchRef, parent: parent,
+                                  indexDigest: digest, changes: changes)
         }
     }
 
@@ -136,11 +148,16 @@ extension GitService {
                 guard git_revparse_single(&parent, handle, previousID) == 0 else { throw stale }
             }
             defer { git_object_free(parent) }
-            // Updating the expected branch with an explicit first parent
-            // makes libgit2 check that the branch still points to that parent.
             var id = git_oid()
-            guard git_commit_create(&id, handle, expected.branchRef, signature, signature,
-                                    nil, message, tree, parent == nil ? 0 : 1, &parent) == 0 else {
+            if parent == nil {
+                // Write the object first, leaving a concurrently created branch alone.
+                guard git_commit_create(&id, handle, nil, signature, signature, nil, message, tree, 0, nil) == 0 else {
+                    throw GitError.commitFailed("Cannot create the initial commit.")
+                }
+                try createInitialBranch(handle, name: expected.branchRef, commit: &id, identity: identity)
+            } else if git_commit_create(&id, handle, expected.branchRef, signature, signature,
+                                        nil, message, tree, 1, &parent) != 0 {
+                // libgit2 checks that the branch still points to the supplied parent.
                 throw GitError.commitFailed("Cannot update the branch. Check Git status and refresh.")
             }
             let result = String(cString: git_oid_tostr_s(&id))
@@ -148,6 +165,19 @@ extension GitService {
                 throw GitError.commitFailed("Created \(result), but the index could not be updated. Check git status before retrying.")
             }
             return result
+        }
+    }
+
+    func createInitialBranch(_ repo: OpaquePointer, name: String, commit: inout git_oid, identity: CommitIdentity) throws {
+        // An all-zero expected ID requires the branch to still be absent under
+        // the ref lock. The reflog identity is local to this repository handle.
+        var missing = git_oid()
+        missing.type = commit.type
+        var created: OpaquePointer?
+        defer { git_reference_free(created) }
+        guard git_repository_set_ident(repo, identity.name, identity.email) == 0,
+              git_reference_create_matching(&created, repo, name, &commit, 0, &missing, "commit (initial)") == 0 else {
+            throw GitError.commitFailed("Cannot create the branch. Check Git status and refresh.")
         }
     }
 

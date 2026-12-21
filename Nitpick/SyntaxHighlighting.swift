@@ -3,25 +3,24 @@ import Highlighter
 
 // MARK: - Syntax Highlighting Service
 
-/// Provides syntax-highlighted AttributedStrings for diff lines, caching per-file results.
+/// Keep at most one bounded, immutable revision. Renderers request all rows once
+/// so checking the revision never hashes a file from inside a row's body.
 @Observable
 final class SyntaxHighlightingService {
-    private var highlighter: Highlighter?
-    private var cache: [String: [Int: NSAttributedString]] = [:] // fileId -> lineIndex -> attributed
-    private var currentAppearanceIsDark: Bool = false
-
-    nonisolated(unsafe) private static var shared: SyntaxHighlightingService?
-
-    /// Shared singleton — Highlighter uses JavaScriptCore so we only want one instance.
-    static func instance() -> SyntaxHighlightingService {
-        if let existing = shared { return existing }
-        let new = SyntaxHighlightingService()
-        shared = new
-        return new
+    private let highlighter = Highlighter()
+    private var currentAppearanceIsDark: Bool
+    private struct CacheKey: Equatable {
+        let path: String
+        let revision: Int
+        let dark: Bool
     }
+    @ObservationIgnored private var cache: (key: CacheKey, rows: [NSAttributedString])?
+
+    private static let shared = SyntaxHighlightingService()
+
+    static func instance() -> SyntaxHighlightingService { shared }
 
     private init() {
-        highlighter = Highlighter()
         currentAppearanceIsDark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         applyTheme()
     }
@@ -40,56 +39,55 @@ final class SyntaxHighlightingService {
         if isDark != currentAppearanceIsDark {
             currentAppearanceIsDark = isDark
             applyTheme()
-            cache.removeAll()
+            clearCache()
         }
     }
 
-    /// Highlight all lines for a file and cache the results.
-    /// Returns the highlighted NSAttributedString for a specific line, or nil if unavailable.
+    /// A nil or failed highlight falls back to the original text in the row.
+    func highlightedLines(for file: DiffFile) -> [NSAttributedString] {
+        let key = CacheKey(path: file.path, revision: file.diffContentHash, dark: currentAppearanceIsDark)
+        if let cache, cache.key == key { return cache.rows }
+
+        let lines = file.allLines
+        var size = 0
+        for line in lines {
+            let bytes = line.content.utf8.count
+            size += bytes + 1
+            guard bytes <= 4_096, size <= 256 * 1_024 else { return [] }
+        }
+
+        let source = lines.map(\.content).joined(separator: "\n")
+        guard let attributed = highlighter?.highlight(source, as: languageForFile(file.path)),
+              attributed.string.utf8.elementsEqual(source.utf8) else {
+            cache = (key, [])
+            return []
+        }
+
+        // NSAttributedString uses UTF-16 offsets. Advance once, including each
+        // newline, even for empty lines or source containing combining marks.
+        var offset = 0
+        let rows = lines.map { line in
+            let range = NSRange(location: offset, length: line.content.utf16.count)
+            offset = NSMaxRange(range) + 1
+            return Self.stripBackgroundColor(from: attributed.attributedSubstring(from: range))
+        }
+        cache = (key, rows)
+        return rows
+    }
+
     func highlightedLine(for file: DiffFile, lineIndex: Int, content: String) -> NSAttributedString? {
-        // Check cache first
-        if let fileCached = cache[file.id], let line = fileCached[lineIndex] {
-            return line
-        }
-
-        // Not cached — highlight the whole file's content at once for better context
-        guard let hl = highlighter else { return nil }
-
-        let language = languageForFile(file.path)
-
-        // Build the full file content from all lines (for better language detection)
-        let allLines = file.hunks.flatMap(\.lines)
-        let fullContent = allLines.map(\.content).joined(separator: "\n")
-
-        guard let attributed = hl.highlight(fullContent, as: language) else { return nil }
-        let fullString = attributed.string
-
-        // Split the attributed string by newlines, strip backgrounds, and cache per-line
-        var lineResults: [Int: NSAttributedString] = [:]
-        var currentIndex = fullString.startIndex
-        for (i, _) in allLines.enumerated() {
-            let lineEnd = fullString[currentIndex...].firstIndex(of: "\n") ?? fullString.endIndex
-            let range = NSRange(currentIndex..<lineEnd, in: fullString)
-            let lineAttr = attributed.attributedSubstring(from: range)
-            lineResults[i] = Self.stripBackgroundColor(from: lineAttr)
-            if lineEnd < fullString.endIndex {
-                currentIndex = fullString.index(after: lineEnd)
-            } else {
-                currentIndex = fullString.endIndex
-            }
-        }
-
-        cache[file.id] = lineResults
-        return lineResults[lineIndex]
+        Self.matchingLine(in: highlightedLines(for: file), index: lineIndex, content: content)
     }
 
-    /// Clear cache when files change (e.g. on refresh).
-    func clearCache() {
-        cache.removeAll()
+    static func matchingLine(in rows: [NSAttributedString], index: Int, content: String) -> NSAttributedString? {
+        guard rows.indices.contains(index), rows[index].string.utf8.elementsEqual(content.utf8) else { return nil }
+        return rows[index]
     }
+
+    func clearCache() { cache = nil }
 
     func clearCache(for fileId: String) {
-        cache.removeValue(forKey: fileId)
+        if cache?.key.path == fileId { clearCache() }
     }
 
     /// Remove background color attributes so the diff row's own background shows through.

@@ -23,7 +23,9 @@ final class AppState {
     var fileFilter: String = ""
     var diffViewMode: DiffViewMode = .unified
     var reviewedFileHashes: [String: Int] = [:]  // fileId -> diff content hash at review time
-    var navigatedCommentId: UUID?  // set by next/previousComment, observed by diff views
+    var navigatedCommentId: UUID?  // cursor survives consuming the scroll request
+    var scrollToCommentID: UUID?
+    var diffDrafts: [DiffDraftScope: DiffDraft] = [:]
 
     // Commit
     var showCommitSheet = false
@@ -415,62 +417,41 @@ final class AppState {
         reviewedFileHashes[fileId] != nil
     }
 
-    // Navigate to next/previous comment
-    func nextComment() {
-        let sorted = commentsSortedForNavigation()
-        guard !sorted.isEmpty else { return }
+    func nextComment() { navigateComment(step: 1) }
+    func previousComment() { navigateComment(step: -1) }
 
-        // Find the current position: navigatedCommentId, or first comment in current file
-        let currentIdx: Int?
-        if let navId = navigatedCommentId {
-            currentIdx = sorted.firstIndex(where: { $0.id == navId })
-        } else if let file = selectedFile {
-            currentIdx = sorted.firstIndex(where: { $0.fileId == file.id }).map { $0 - 1 }
+    /// Navigation is limited to visible anchors on this target. A note from
+    /// another commit must never be shown over the current file's contents.
+    private func navigateComment(step: Int) {
+        var byLine: [UUID: LineComment] = [:]
+        for note in comments where note.diffTarget.id == diffTarget.id {
+            for id in note.lineIds { byLine[id] = note }
+        }
+
+        var ordered: [(file: DiffFile, id: UUID)] = []
+        var seen = Set<UUID>()
+        for file in diffFiles where !file.isBinary {
+            for hunk in file.hunks {
+                for line in hunk.lines {
+                    if let note = byLine[line.id], seen.insert(note.id).inserted {
+                        ordered.append((file, note.id))
+                    }
+                }
+            }
+        }
+        guard !ordered.isEmpty else { return }
+        let index: Int
+        if let cursor = ordered.firstIndex(where: { $0.id == navigatedCommentId && $0.file.id == selectedFileId }) {
+            index = (cursor + step + ordered.count) % ordered.count
+        } else if step > 0 {
+            index = ordered.firstIndex { $0.file.id == selectedFileId } ?? 0
         } else {
-            currentIdx = nil
+            index = ordered.lastIndex { $0.file.id == selectedFileId } ?? ordered.count - 1
         }
-
-        let nextIdx = (currentIdx.map { $0 + 1 } ?? 0)
-        guard nextIdx < sorted.count else { return }
-
-        let comment = sorted[nextIdx]
-        if selectedFile?.id != comment.fileId {
-            selectFile(diffFiles.first { $0.id == comment.fileId })
-        }
-        navigatedCommentId = comment.id
-    }
-
-    func previousComment() {
-        let sorted = commentsSortedForNavigation()
-        guard !sorted.isEmpty else { return }
-
-        let currentIdx: Int?
-        if let navId = navigatedCommentId {
-            currentIdx = sorted.firstIndex(where: { $0.id == navId })
-        } else if let file = selectedFile {
-            currentIdx = sorted.lastIndex(where: { $0.fileId == file.id }).map { $0 + 1 }
-        } else {
-            currentIdx = nil
-        }
-
-        let prevIdx = (currentIdx.map { $0 - 1 } ?? sorted.count - 1)
-        guard prevIdx >= 0 else { return }
-
-        let comment = sorted[prevIdx]
-        if selectedFile?.id != comment.fileId {
-            selectFile(diffFiles.first { $0.id == comment.fileId })
-        }
-        navigatedCommentId = comment.id
-    }
-
-    private func commentsSortedForNavigation() -> [LineComment] {
-        let fileOrder = Dictionary(diffFiles.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { f, _ in f })
-        return comments.sorted {
-            let f0 = fileOrder[$0.fileId] ?? Int.max
-            let f1 = fileOrder[$1.fileId] ?? Int.max
-            if f0 != f1 { return f0 < f1 }
-            return ($0.startLineNumber ?? 0) < ($1.startLineNumber ?? 0)
-        }
+        let destination = ordered[index]
+        if selectedFileId != destination.file.id { selectFile(destination.file) }
+        navigatedCommentId = destination.id
+        scrollToCommentID = destination.id
     }
 
     /// Central selection method — keeps selectedFile and selectedFileId in sync.

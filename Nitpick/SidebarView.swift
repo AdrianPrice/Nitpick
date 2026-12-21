@@ -6,30 +6,45 @@ struct SidebarView: View {
     @Bindable var state: AppState
     @State private var comparing: Worktree?
 
+    @State private var collapsedFolders = Set<String>()
+
     var body: some View {
         VStack(spacing: 0) {
-            worktreePicker
-            Divider()
-            commitPicker
-            Divider()
-            fileFilterField
-            Divider()
-            fileList
-
-            if state.repository != nil && state.diffTarget.isWorkingTree {
+            if state.repository != nil {
+                worktreePicker
                 Divider()
-                if let reason = state.commitUnavailableReason {
-                    Label(reason, systemImage: "lock")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding()
+                commitPicker
+                if !state.diffFiles.isEmpty && !state.loadFailed {
+                    Divider()
+                    reviewProgress
+                    fileFilterField
+                    Divider()
+                    fileList
+
+                    if state.diffTarget.isWorkingTree {
+                        Divider()
+                        if let reason = state.commitUnavailableReason {
+                            Label(reason, systemImage: "lock")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(3)
+                                .help(reason)
+                                .padding(10)
+                        } else {
+                            commitSection
+                        }
+                    }
                 } else {
-                    commitSection
+                    // The detail pane owns clean, loading and failure states.
+                    Spacer(minLength: 0)
                 }
+            } else {
+                Spacer(minLength: 0)
             }
         }
-        .frame(minWidth: 220)
+        .frame(minWidth: 220, maxHeight: .infinity, alignment: .top)
+        .onChange(of: state.selectedWorktree?.path) { collapsedFolders.removeAll() }
+        .onChange(of: state.diffTarget.id) { collapsedFolders.removeAll() }
     }
 
     // MARK: - Worktree Picker
@@ -63,6 +78,9 @@ struct SidebarView: View {
                 } else if let wt = state.selectedWorktree {
                     HStack(spacing: 4) {
                         Label(wt.displayName, systemImage: "arrow.triangle.branch")
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .help(wt.displayName)
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
 
@@ -98,11 +116,7 @@ struct SidebarView: View {
     private var commitPicker: some View {
         if state.repository != nil {
             VStack(alignment: .leading, spacing: 4) {
-                Text("Diff Target")
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.secondary)
-
-                Picker("Target", selection: Binding(
+                Picker("Diff Target", selection: Binding(
                     get: { state.diffTarget },
                     set: { state.selectDiffTarget($0) }
                 )) {
@@ -110,6 +124,9 @@ struct SidebarView: View {
 
                     if case .comparison(let range) = state.diffTarget {
                         Text(range.label).tag(state.diffTarget)
+                    }
+                    if case .commit(let selected) = state.diffTarget, !state.recentCommits.contains(selected) {
+                        Text("\(selected.shortId) \(selected.summary)").tag(state.diffTarget)
                     }
                     if !state.recentCommits.isEmpty {
                         Divider()
@@ -123,7 +140,6 @@ struct SidebarView: View {
                 .labelsHidden()
                 .pickerStyle(.menu)
                 .help("A commit uses its first parent or the empty tree. Branches use the merge base.")
-                .id(state.recentCommits.map(\.id).hashValue)
 
                 Button("Compare branch…") { comparing = state.selectedWorktree }
                     .buttonStyle(.link)
@@ -142,43 +158,83 @@ struct SidebarView: View {
         }
     }
 
-    // MARK: - File Filter
+    // MARK: - File navigation
 
-    private var fileFilterField: some View {
-        TextField("Filter files...", text: $state.fileFilter)
-            .textFieldStyle(.plain)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
+    private var reviewProgress: some View {
+        HStack(spacing: 6) {
+            Text("\(state.reviewedCount) of \(state.diffFiles.count) reviewed")
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .help("Review progress includes all files in this diff.")
+            Spacer(minLength: 0)
+            Button {
+                state.selectNextUnreviewed()
+            } label: {
+                Label("Next", systemImage: "arrow.right")
+            }
+            .controlSize(.small)
+            .accessibilityLabel("Next Unreviewed")
+            .help("Next unreviewed file matching the filter (⇧⌘U)")
+            .disabled(!state.canSelectNextUnreviewed)
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 6)
     }
 
-    // MARK: - File List
-
-    private var fileList: some View {
-        let tree = FileTreeNode.buildTree(
-            from: state.filteredFiles,
-            commentCounts: { state.fileCommentCount($0) }
-        )
-        return List(selection: Binding(
-            get: { state.selectedFileId },
-            set: { id in
-                state.selectFile(state.diffFiles.first { $0.id == id })
-            }
-        )) {
-            ForEach(tree.children) { node in
-                FileTreeRow(node: node, state: state)
+    private var fileFilterField: some View {
+        HStack {
+            TextField("Filter files…", text: $state.fileFilter)
+                .textFieldStyle(.plain)
+            if !state.fileFilter.isEmpty {
+                Button("Clear Filter", systemImage: "xmark.circle.fill") { state.fileFilter = "" }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
             }
         }
-        .listStyle(.sidebar)
-        .id("\(state.selectedWorktree?.path ?? "none"):\(state.diffTarget.id):\(state.filteredFiles.map(\.path).joined(separator: ",").hashValue)")
-        .overlay {
-            if state.diffFiles.isEmpty && !state.isLoading {
-                ContentUnavailableView(
-                    "No Changes",
-                    systemImage: "checkmark.circle",
-                    description: Text(state.diffTarget.isWorkingTree
-                        ? "Working tree is clean"
-                        : "No changes in this comparison")
-                )
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+    }
+
+    private var fileList: some View {
+        let counts = state.currentComments.reduce(into: [String: Int]()) { counts, comment in
+            counts[comment.fileId, default: 0] += 1
+        }
+        let tree = FileTreeNode.buildTree(from: state.filteredFiles) { counts[$0, default: 0] }
+        return ScrollViewReader { proxy in
+            List(selection: Binding(
+                get: { state.selectedFileId },
+                set: { id in
+                    // A filter can temporarily hide the selection. Keep its detail and draft.
+                    if let id, let file = state.diffFiles.first(where: { $0.id == id }) {
+                        state.selectFile(file)
+                    }
+                }
+            )) {
+                ForEach(tree.children) { node in
+                    FileTreeRow(node: node, state: state, collapsedFolders: $collapsedFolders)
+                }
+            }
+            .listStyle(.sidebar)
+            .onChange(of: state.selectedFileId) { _, id in
+                guard let id else { return }
+                // Reveal just the destination's ancestors when navigating by shortcut.
+                collapsedFolders = collapsedFolders.filter { !id.hasPrefix($0) }
+                Task { @MainActor in
+                    await Task.yield()
+                    guard state.selectedFileId == id else { return }
+                    proxy.scrollTo(id)
+                }
+            }
+            .overlay {
+                if tree.children.isEmpty && !state.isLoading {
+                    VStack(spacing: 6) {
+                        Text("No matching files").foregroundStyle(.secondary)
+                        Button("Clear Filter") { state.fileFilter = "" }
+                            .buttonStyle(.link)
+                    }
+                }
             }
         }
     }
@@ -197,10 +253,16 @@ struct SidebarView: View {
     }
 }
 
+extension AppState {
+    var canSelectNextUnreviewed: Bool {
+        !isLoading && !loadFailed && filteredFiles.contains { $0.id != selectedFileId && !isReviewed($0.id) }
+    }
+}
+
 // MARK: - File Tree Model
 
 struct FileTreeNode: Identifiable {
-    let id: String // path component key for folders, file UUID string for files
+    let id: String // Relative path, ending in / for folders.
     let name: String
     let file: DiffFile? // non-nil for leaf nodes
     let commentCount: Int
@@ -213,7 +275,7 @@ struct FileTreeNode: Identifiable {
         from files: [DiffFile],
         commentCounts: (String) -> Int
     ) -> FileTreeNode {
-        var root = FileTreeNode(id: "root", name: "", file: nil, commentCount: 0, children: [])
+        var root = FileTreeNode(id: "", name: "", file: nil, commentCount: 0, children: [])
 
         for file in files {
             let components = file.path.split(separator: "/").map(String.init)
@@ -261,7 +323,7 @@ struct FileTreeNode: Identifiable {
                 )
             } else {
                 var folder = FileTreeNode(
-                    id: "folder:\(folderName):\(node.id)",
+                    id: node.id + folderName + "/",
                     name: folderName,
                     file: nil,
                     commentCount: 0,
@@ -281,19 +343,19 @@ struct FileTreeNode: Identifiable {
     /// Collapse folders that have a single child folder into "parent/child" combined nodes.
     private static func collapse(_ node: inout FileTreeNode) {
         // Recurse first
-        for i in node.children.indices {
-            collapse(&node.children[i])
+        for index in node.children.indices {
+            collapse(&node.children[index])
         }
 
         // Collapse: if this folder has exactly one child and that child is also a folder
-        for i in node.children.indices {
-            while node.children[i].isFolder
-                    && node.children[i].children.count == 1
-                    && node.children[i].children[0].isFolder {
-                let child = node.children[i].children[0]
-                node.children[i] = FileTreeNode(
-                    id: "folder:\(node.children[i].name)/\(child.name)",
-                    name: "\(node.children[i].name)/\(child.name)",
+        for index in node.children.indices {
+            while node.children[index].isFolder
+                    && node.children[index].children.count == 1
+                    && node.children[index].children[0].isFolder {
+                let child = node.children[index].children[0]
+                node.children[index] = FileTreeNode(
+                    id: child.id,
+                    name: "\(node.children[index].name)/\(child.name)",
                     file: nil,
                     commentCount: 0,
                     children: child.children
@@ -308,20 +370,31 @@ struct FileTreeNode: Identifiable {
 struct FileTreeRow: View {
     let node: FileTreeNode
     let state: AppState
-    @State private var isExpanded = true
+    @Binding var collapsedFolders: Set<String>
+
+    private var expanded: Binding<Bool> {
+        Binding(
+            get: { !collapsedFolders.contains(node.id) },
+            set: { open in
+                if open { collapsedFolders.remove(node.id) }
+                else { collapsedFolders.insert(node.id) }
+            }
+        )
+    }
 
     var body: some View {
         if node.isFolder {
-            DisclosureGroup(isExpanded: $isExpanded) {
+            DisclosureGroup(isExpanded: expanded) {
                 ForEach(node.children) { child in
-                    FileTreeRow(node: child, state: state)
+                    FileTreeRow(node: child, state: state, collapsedFolders: $collapsedFolders)
                 }
             } label: {
                 folderLabel
             }
         } else if let file = node.file {
             let reviewed = state.isReviewed(file.id)
-            FileRow(file: file, fileName: node.name, commentCount: node.commentCount, isReviewed: reviewed)
+            FileRow(file: file, fileName: node.name, commentCount: node.commentCount,
+                    isReviewed: reviewed, changedSinceReview: state.changedSinceReview(file.id))
                 .tag(file.id)
                 .contextMenu {
                     Button(reviewed ? "Mark as Unreviewed" : "Mark as Reviewed") {
@@ -353,6 +426,7 @@ struct FileRow: View {
     let fileName: String
     let commentCount: Int
     let isReviewed: Bool
+    let changedSinceReview: Bool
 
     var body: some View {
         HStack(spacing: 6) {
@@ -366,11 +440,19 @@ struct FileRow: View {
                     .font(.system(size: 12))
             }
 
-            Text(fileName)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .font(.system(.body, design: .monospaced))
-                .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(fileName)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .font(.system(.body, design: .monospaced))
+                if changedSinceReview {
+                    Text("Changed Since Review")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
 
             if file.addedCount > 0 || file.removedCount > 0 {
                 HStack(spacing: 2) {
@@ -396,7 +478,10 @@ struct FileRow: View {
             }
         }
         .padding(.vertical, 2)
-        .opacity(isReviewed ? 0.5 : 1.0)
+        .help(file.path)
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(isReviewed ? "Reviewed" : file.status.label)
+        .opacity(isReviewed ? 0.75 : 1.0)
     }
 
     private var statusColor: Color {

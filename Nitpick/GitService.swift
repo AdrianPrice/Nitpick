@@ -263,8 +263,8 @@ actor GitService {
         if statuses.contains(.workingTreeNew) && !statuses.contains(.indexNew) {
             return .untracked
         }
-        for s in statuses {
-            switch s {
+        for status in statuses {
+            switch status {
             case .indexNew, .workingTreeNew:
                 return .added
             case .indexModified, .workingTreeModified:

@@ -101,6 +101,23 @@ nonisolated struct DiffFile: Identifiable, Sendable {
         self.hunks = hunks
     }
 
+    var displayLimitReason: String? {
+        if let previewUnavailableReason { return previewUnavailableReason }
+        var count = 0
+        var bytes = 0
+        for hunk in hunks {
+            count += hunk.lines.count
+            if count > 10_000 { return "This diff exceeds the 10,000-line preview limit." }
+            for line in hunk.lines {
+                let length = line.content.utf8.count
+                if length > 16_384 { return "A line exceeds the 16 KiB preview limit." }
+                bytes += length
+                if bytes > 1_048_576 { return "This diff exceeds the 1 MiB preview limit." }
+            }
+        }
+        return nil
+    }
+
     var allLines: [DiffLine] {
         hunks.flatMap(\.lines)
     }

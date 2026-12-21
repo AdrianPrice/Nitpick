@@ -3,6 +3,9 @@ import SwiftUI
 @main
 struct NitpickApp: App {
     init() {
+        #if DEBUG
+        if ReviewSmokeFixture.enabled { return }
+        #endif
         GlobalGitignore.restore()
     }
 
@@ -111,6 +114,9 @@ struct SettingsView: View {
             } header: {
                 Text("Prompt Preamble")
             }
+            Section("Saved Reviews") {
+                ReviewCleanupButton()
+            }
         }
         .formStyle(.grouped)
         .frame(width: 500, height: 480)
@@ -145,7 +151,8 @@ struct SettingsView: View {
 
 enum PromptPreamble {
     static let defaultText = """
-        I've reviewed the changes and left some comments below. Please go through each comment carefully. For issues you agree with, implement the fix. For those you disagree with, explain your reasoning so we can discuss.
+        I've reviewed the changes and left some comments below. Please go through each comment carefully. \
+        For issues you agree with, implement the fix. For those you disagree with, explain your reasoning so we can discuss.
         """
 }
 
@@ -153,6 +160,13 @@ enum PromptPreamble {
 
 struct ReviewCommands: Commands {
     @FocusedValue(\.appState) private var state
+    @AppStorage("lastRepoBookmark") private var lastBookmark: Data?
+    @AppStorage("lastRepoPath") private var lastPath: String?
+
+    private var canNavigateComments: Bool {
+        guard let state, !state.isLoading, !state.loadFailed else { return false }
+        return state.currentComments.contains { !$0.lineIds.isEmpty }
+    }
 
     var body: some Commands {
         CommandMenu("Review") {
@@ -165,17 +179,17 @@ struct ReviewCommands: Commands {
 
             Divider()
 
-            Button("Preview Prompt") {
+            Button("Review & Copy…") {
                 state?.previewPrompt()
             }
             .keyboardShortcut("p", modifiers: [.command, .shift])
-            .disabled(state == nil || state!.commentCount == 0)
+            .disabled(state?.repository == nil || state?.isLoading == true)
 
             Button("Copy Prompt") {
                 state?.generatePrompt()
             }
             .keyboardShortcut("c", modifiers: [.command, .shift])
-            .disabled(state == nil || state!.commentCount == 0)
+            .disabled(state?.readyToCopy.isEmpty != false || state?.loadFailed == true)
 
             Divider()
 
@@ -188,17 +202,50 @@ struct ReviewCommands: Commands {
 
             Divider()
 
+            Button("Next Unreviewed") {
+                state?.selectNextUnreviewed()
+            }
+            .keyboardShortcut("u", modifiers: [.command, .shift])
+            .disabled(state?.canSelectNextUnreviewed != true)
+
             Button("Next Comment") {
                 state?.nextComment()
             }
             .keyboardShortcut("]")
-            .disabled(state == nil || state!.commentCount == 0)
+            .disabled(!canNavigateComments)
 
             Button("Previous Comment") {
                 state?.previousComment()
             }
             .keyboardShortcut("[")
-            .disabled(state == nil || state!.commentCount == 0)
+            .disabled(!canNavigateComments)
+
+            Divider()
+
+            Button("Show Saved Reviews in Finder") {
+                guard let state else { return }
+                do {
+                    try FileManager.default.createDirectory(at: state.reviewDirectory, withIntermediateDirectories: true)
+                    if !NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: state.reviewDirectory.path) {
+                        state.errorMessage = "Finder could not open the saved reviews folder."
+                    }
+                } catch {
+                    state.errorMessage = error.localizedDescription
+                }
+            }
+            .disabled(state == nil)
+
+            Button("Forget Last Repository…") {
+                let alert = NSAlert()
+                alert.messageText = "Forget the last repository?"
+                alert.informativeText = "Nitpick will start on the welcome screen next time. This window stays open and your saved reviews are kept."
+                alert.addButton(withTitle: "Forget Repository")
+                alert.addButton(withTitle: "Cancel")
+                guard alert.runModal() == .alertFirstButtonReturn else { return }
+                lastBookmark = nil
+                lastPath = nil
+            }
+            .disabled(state?.isLoading == true || (lastBookmark == nil && lastPath == nil))
         }
     }
 }

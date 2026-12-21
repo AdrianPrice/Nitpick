@@ -220,7 +220,10 @@ final class AppState {
         guard request == id, !Task.isCancelled else { return false }
         if store?.identity != snapshot.identity {
             let loaded = await ReviewStore.open(directory: reviewDirectory, identity: snapshot.identity)
-            guard request == id, !Task.isCancelled, canLeaveSession() else { return false }
+            guard request == id, !Task.isCancelled else { return false }
+            guard canLeaveSession() else {
+                throw GitService.GitError.commandFailed("Retry saving or export your unsaved review before switching checkouts.")
+            }
             resetSession(for: snapshot.worktree)
             install(loaded)
         }

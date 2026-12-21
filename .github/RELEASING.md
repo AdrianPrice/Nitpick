@@ -26,33 +26,43 @@ merges from forks. Apple releases the update automatically after approval.
    through the merge on `main`, so retries use the same number. Avoid rewriting
    main history or uploading competing builds manually.
 3. A runner without Apple credentials archives the exact merged commit for Apple
-   silicon and Intel. A separate runner uses Xcode cloud signing to upload it.
-4. Once the exact build is valid, the workflow sets What's New, submits the
+   silicon and Intel. A separate GitHub-hosted macOS runner uses Xcode cloud
+   signing to sign and upload it. No developer Mac is needed.
+4. Once the exact build is valid, a fresh runner sets What's New, submits the
    version for review and removes the queue label. It never cancels a review.
    If Apple rejects a version or an unrelated draft exists, resolve it in App
    Store Connect before the next attempt. Check the failed job for details.
 
 ## Credentials and verification
 
-In GitHub's [environments](https://github.com/AdrianPrice/Nitpick/settings/environments),
-keep `app-store` restricted to the branch `main`. Use a dedicated App Store Connect
-team key with App Manager access and cloud distribution signing permission.
-[Apple team keys](https://developer.apple.com/help/app-store-connect/get-started/app-store-connect-api/)
-can access other apps on the team. Keep the private key out of Git, logs and chat.
+Keep both GitHub [environments](https://github.com/AdrianPrice/Nitpick/settings/environments)
+restricted to the branch `main`. Use separate App Store Connect team keys.
 
-Set these three environment secrets. The first two commands prompt for each ID.
-Replace the filename in the third with your downloaded key.
+- `app-store` uses App Manager access for version checks and review submission.
+- `app-store-signing` is used only for the upload job. Its key needs access to
+  [cloud-managed distribution certificates](https://developer.apple.com/help/account/certificates/cloud-managed-certificates/)
+  and provisioning for the Mac app and installer. A key that can read app
+  versions may still fail at signing.
+
+[Apple team keys](https://developer.apple.com/help/app-store-connect/get-started/app-store-connect-api/)
+cover all apps on the team. Keep the private keys out of Git, logs and chat.
+Restrict write access to `main`, especially changes to workflows and signing code.
+
+Set these three secrets in **each** environment using its own key ID and
+private key. Both keys use the same team issuer ID. The first two commands
+prompt for the IDs. Replace the filename in the third with the downloaded key.
 
 ```sh
-gh secret set ASC_KEY_ID --repo AdrianPrice/Nitpick --env app-store
-gh secret set ASC_ISSUER_ID --repo AdrianPrice/Nitpick --env app-store
-gh secret set ASC_PRIVATE_KEY --repo AdrianPrice/Nitpick --env app-store < "$HOME/Downloads/AuthKey_YOURKEYID.p8"
+environment=app-store-signing # use app-store for the App Manager key
+gh secret set ASC_KEY_ID --repo AdrianPrice/Nitpick --env "$environment"
+gh secret set ASC_ISSUER_ID --repo AdrianPrice/Nitpick --env "$environment"
+gh secret set ASC_PRIVATE_KEY --repo AdrianPrice/Nitpick --env "$environment" < "$HOME/Downloads/AuthKey_YOURKEYID.p8"
 ```
 
 Choose **Run workflow** on `main` to check read access and build an archive.
 Uncheck **Also build and verify the macOS archive** for a quick connection check.
-These manual checks never queue, upload or submit a version. Signing and submission
-permissions can only be confirmed during a real release.
+These manual checks never queue, sign, upload or submit a version. Signing and
+submission permissions can only be confirmed during a real release.
 
 ## Retry a release
 
@@ -61,37 +71,12 @@ failed before queuing the PR, add that label to the merged PR first. To process
 the oldest queued merge immediately, run the command below. This can upload a
 build and submit it to Apple. It uses the same queue and version checks as the
 scheduled workflow and accepts no commit or version override.
+If Apple already has that version and build, a fresh run skips signing and
+resumes processing. Rerunning only a failed job reuses the original plan.
 
 ```sh
 gh api -X POST repos/AdrianPrice/Nitpick/dispatches -f event_type=retry-app-store-queue
 ```
-
-### Recover from a cloud signing permission error
-
-Apple can allow version checks while denying distribution signing. For unattended
-releases, check the `app-store` team key's [cloud signing access](https://developer.apple.com/help/account/certificates/cloud-managed-certificates/).
-If the exact build already appears in App Store Connect, skip the upload below.
-
-To recover a single release, sign in to Xcode on a Mac with distribution access
-for team `S462J4M5ZT`. Verify the failed **Mac App Store** run came from this
-repository's `main` branch, the archive job succeeded and the artifact name
-matches the queued PR's full merge SHA. The archive expires after one day.
-From a trusted checkout of `main`, set `RUN_ID`, `MERGE_SHA`, `VERSION` and
-`BUILD_NUMBER` from that run. This command allows Xcode to update provisioning
-and upload the verified build using your signed-in account.
-
-```sh
-dir=$(mktemp -d) &&
-gh run download "${RUN_ID:?}" --repo AdrianPrice/Nitpick \
-  --name "nitpick-${MERGE_SHA:?}" --dir "$dir" &&
-RUNNER_TEMP="$dir" VERSION="${VERSION:?}" BUILD_NUMBER="${BUILD_NUMBER:?}" \
-  .github/scripts/upload.sh --xcode-account
-```
-
-Once that version and build appear in App Store Connect, use the queue retry
-command above. A fresh run checks Apple's records again, skips signing and waits
-for processing before creating the version and submitting it for review. Avoid
-rerunning only the failed job, which reuses the original upload plan.
 
 ## Offline tests
 

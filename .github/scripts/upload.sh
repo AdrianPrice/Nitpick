@@ -2,14 +2,8 @@
 set -euo pipefail
 umask 077
 
-: "${RUNNER_TEMP:?}" "${VERSION:?}" "${BUILD_NUMBER:?}"
-if [[ $# == 0 ]]; then
-  : "${ASC_KEY_ID:?}" "${ASC_ISSUER_ID:?}"
-  private_key=${ASC_PRIVATE_KEY:?}
-elif [[ $# != 1 || $1 != --xcode-account || -n ${GITHUB_ACTIONS:-} ]]; then
-  echo "Usage: $0 [--xcode-account (local Mac only)]" >&2
-  exit 2
-fi
+: "${RUNNER_TEMP:?}" "${VERSION:?}" "${BUILD_NUMBER:?}" "${ASC_KEY_ID:?}" "${ASC_ISSUER_ID:?}"
+private_key=${ASC_PRIVATE_KEY:?}
 unset ASC_PRIVATE_KEY
 
 work=$(mktemp -d "$RUNNER_TEMP/upload.XXXXXX")
@@ -33,15 +27,12 @@ plutil -insert signingStyle -string automatic "$options"
 plutil -insert teamID -string S462J4M5ZT "$options"
 plutil -insert manageAppVersionAndBuildNumber -bool NO "$options"
 
-export_args=(-exportArchive -archivePath "$archive" -exportOptionsPlist "$options"
-  -exportPath "$work/export" -allowProvisioningUpdates)
-# Only a local, explicit recovery run may use an account signed in to Xcode.
-if [[ $# == 0 ]]; then
-  key="$work/AuthKey.p8"
-  trap 'rm -f "$key"' EXIT
-  printf '%s\n' "$private_key" > "$key"
-  unset private_key
-  export_args+=(-authenticationKeyPath "$key" -authenticationKeyID "$ASC_KEY_ID"
-    -authenticationKeyIssuerID "$ASC_ISSUER_ID")
-fi
-xcodebuild "${export_args[@]}"
+# Xcode cloud-signs the app and installer during export.
+key="$work/AuthKey.p8"
+trap 'rm -f "$key"' EXIT
+printf '%s\n' "$private_key" > "$key"
+unset private_key
+xcodebuild -exportArchive -archivePath "$archive" -exportOptionsPlist "$options" \
+  -exportPath "$work/export" -allowProvisioningUpdates \
+  -authenticationKeyPath "$key" -authenticationKeyID "$ASC_KEY_ID" \
+  -authenticationKeyIssuerID "$ASC_ISSUER_ID"

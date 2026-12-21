@@ -89,7 +89,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: refs/heads/main
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - name: Verify main history and assign a stable, increasing macOS build number
@@ -120,7 +120,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: refs/heads/main
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - name: Archive the exact commit on main without Apple credentials
@@ -143,39 +143,53 @@ jobs:
           retention-days: 1
           compression-level: 0
 
-  submit:
+  upload:
     needs: [queue, plan, archive]
     if: >-
-      !cancelled() && github.event_name != 'workflow_dispatch' &&
-      needs.plan.result == 'success' &&
-      (needs.plan.outputs.action == 'resume' ||
-       (needs.plan.outputs.action == 'upload' && needs.archive.result == 'success'))
+      github.event_name != 'workflow_dispatch' && needs.plan.outputs.action == 'upload'
     runs-on: macos-26
-    timeout-minutes: 55
-    environment: app-store
-    env:
-      VERSION: ${{ needs.plan.outputs.version }}
-      BUILD_NUMBER: ${{ needs.plan.outputs.build }}
+    timeout-minutes: 30
+    environment: app-store-signing
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: refs/heads/main
-          fetch-depth: 0
+          ref: ${{ github.sha }}
+          sparse-checkout: .github/scripts/upload.sh
+          sparse-checkout-cone-mode: false
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: needs.plan.outputs.action == 'upload'
         with:
           name: nitpick-${{ needs.queue.outputs.sha }}
           path: ${{ runner.temp }}
       - name: Sign and upload to App Store Connect
-        if: needs.plan.outputs.action == 'upload'
         env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          BUILD_NUMBER: ${{ needs.plan.outputs.build }}
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
         run: .github/scripts/upload.sh
+
+  submit:
+    needs: [queue, plan, upload]
+    if: >-
+      !cancelled() && github.event_name != 'workflow_dispatch' &&
+      needs.plan.result == 'success' &&
+      (needs.plan.outputs.action == 'resume' ||
+       (needs.plan.outputs.action == 'upload' && needs.upload.result == 'success'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    environment: app-store
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
       - name: Wait for processing and submit this build for automatic release
         env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          BUILD_NUMBER: ${{ needs.plan.outputs.build }}
           MERGE_SHA: ${{ needs.queue.outputs.sha }}
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}

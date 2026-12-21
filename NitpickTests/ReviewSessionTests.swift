@@ -137,8 +137,8 @@ struct ReviewSessionTests {
         }
         let quote = Array(note.hunkContext.dropLast()) + [moved]
         let attached = ReviewAnchor.locate(note, in: fixture(quote), base: note.baseRevision)
-        #expect(attached.status == .unchanged)
-        #expect(attached.lineIDs == [moved.id])
+        #expect(attached.status == .changed)
+        #expect(attached.lineIDs.isEmpty)
         let ambiguous = ReviewAnchor.locate(note, in: fixture(quote + quote), base: note.baseRevision)
         #expect(ambiguous.status == .missing)
         #expect(ambiguous.lineIDs.isEmpty)

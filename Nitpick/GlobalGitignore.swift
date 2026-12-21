@@ -1,33 +1,44 @@
 import Foundation
 
-// MARK: - Global Gitignore
-
-/// Makes the user's global gitignore (`core.excludesfile`) visible to libgit2 under the App Sandbox.
-///
-/// The sandbox hides `~/.gitconfig`, so libgit2 never learns where the global excludes file lives,
-/// and anything ignored only there (e.g. `DerivedData`) shows up as untracked. The user picks the
-/// file once in Settings; we keep a security-scoped bookmark to it and write a `.gitconfig` into
-/// the container's home directory, which is where libgit2 looks for global config when sandboxed.
+/// Provides libgit2 with a user-selected global excludes file under App Sandbox.
 @MainActor
 enum GlobalGitignore {
     private static let bookmarkKey = "globalGitignoreBookmark"
     private static var accessedURL: URL?
+    private(set) static var restoreError: String?
 
-    /// Path of the excludes file currently in effect, if any.
     static var currentPath: String? { accessedURL?.path }
 
-    /// Re-establishes access from the saved bookmark. Call once at launch, before opening a repo.
+    // libgit2 reads ~/.gitconfig from the account home even under App Sandbox.
+    // Give this process its own XDG directory before the first repository opens.
+    private static let configRoot = URL.applicationSupportDirectory.appending(path: "Nitpick/xdg")
+    private static let configURL = configRoot.appending(path: "git/config")
+    private static var isSandboxed: Bool {
+        ProcessInfo.processInfo.environment["APP_SANDBOX_CONTAINER_ID"] != nil
+    }
+
     static func restore() {
-        guard isSandboxed, let data = UserDefaults.standard.data(forKey: bookmarkKey) else { return }
+        guard isSandboxed else { return }
+        guard setenv("XDG_CONFIG_HOME", configRoot.path, 1) == 0 else {
+            restoreError = "Could not configure the sandbox's Git settings."
+            return
+        }
+
         do {
+            guard let data = UserDefaults.standard.data(forKey: bookmarkKey) else {
+                try removeConfig()
+                return
+            }
             try activate(bookmarkData: data)
         } catch {
-            clear()
+            // Retain the bookmark so a temporarily unavailable file can be retried next launch.
+            try? removeConfig()
+            restoreError = "Could not restore the global gitignore. \(error.localizedDescription)"
         }
     }
 
-    /// Saves a bookmark for a user-selected file (from an open panel) and starts using it.
     static func set(_ url: URL) throws {
+        guard isSandboxed else { throw CocoaError(.fileWriteNoPermission) }
         let data = try url.bookmarkData(
             options: .withSecurityScope,
             includingResourceValuesForKeys: nil,
@@ -37,17 +48,15 @@ enum GlobalGitignore {
         NotificationCenter.default.post(name: .globalGitignoreChanged, object: nil)
     }
 
-    /// Stops using the global excludes file and removes the generated config.
-    static func clear() {
-        stopAccessing()
+    static func clear() throws {
+        guard isSandboxed else { return }
+        try removeConfig()
+        accessedURL?.stopAccessingSecurityScopedResource()
+        accessedURL = nil
+        restoreError = nil
         UserDefaults.standard.removeObject(forKey: bookmarkKey)
-        if isSandboxed {
-            try? FileManager.default.removeItem(at: containerConfigURL)
-        }
         NotificationCenter.default.post(name: .globalGitignoreChanged, object: nil)
     }
-
-    // MARK: - Private
 
     private static func activate(bookmarkData: Data) throws {
         var isStale = false
@@ -58,48 +67,46 @@ enum GlobalGitignore {
             bookmarkDataIsStale: &isStale
         )
 
-        stopAccessing()
         guard url.startAccessingSecurityScopedResource() else {
             throw CocoaError(.fileReadNoPermission)
         }
-        accessedURL = url
-
-        let data = isStale
-            ? try url.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil)
-            : bookmarkData
-        UserDefaults.standard.set(data, forKey: bookmarkKey)
-
-        try writeContainerConfig(excludesFile: url.resolvingSymlinksInPath())
-    }
-
-    private static func stopAccessing() {
+        // Keep the previous scope and bookmark until the replacement is usable.
+        do {
+            guard FileManager.default.isReadableFile(atPath: url.path) else {
+                throw CocoaError(.fileReadNoPermission)
+            }
+            let data = isStale
+                ? try url.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil)
+                : bookmarkData
+            try writeConfig(excludesFile: url.resolvingSymlinksInPath())
+            UserDefaults.standard.set(data, forKey: bookmarkKey)
+        } catch {
+            url.stopAccessingSecurityScopedResource()
+            throw error
+        }
         accessedURL?.stopAccessingSecurityScopedResource()
-        accessedURL = nil
+        accessedURL = url
+        restoreError = nil
     }
 
-    /// Only ever write into the sandbox container. Unsandboxed, `NSHomeDirectory()` is the real
-    /// home folder and this would clobber the user's own `~/.gitconfig`.
-    private static var isSandboxed: Bool {
-        ProcessInfo.processInfo.environment["APP_SANDBOX_CONTAINER_ID"] != nil
+    private static func removeConfig() throws {
+        do {
+            try FileManager.default.removeItem(at: configURL)
+        } catch CocoaError.fileNoSuchFile {
+            // No selection has been made yet.
+        }
     }
 
-    private static var containerConfigURL: URL {
-        URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".gitconfig")
-    }
-
-    private static func writeContainerConfig(excludesFile: URL) throws {
-        guard isSandboxed else { return }
+    private static func writeConfig(excludesFile: URL) throws {
+        try FileManager.default.createDirectory(
+            at: configURL.deletingLastPathComponent(), withIntermediateDirectories: true
+        )
         let escaped = excludesFile.path
             .replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "\"", with: "\\\"")
-        let contents = """
-            # Generated by Nitpick so libgit2 can find your global gitignore inside the sandbox.
-            # Change it in Nitpick > Settings rather than editing this file.
-            [core]
-            \texcludesfile = "\(escaped)"
-
-            """
-        try contents.write(to: containerConfigURL, atomically: true, encoding: .utf8)
+            .replacingOccurrences(of: "\n", with: "\\n")
+        let contents = "[core]\n\texcludesfile = \"\(escaped)\"\n"
+        try contents.write(to: configURL, atomically: true, encoding: .utf8)
     }
 }
 

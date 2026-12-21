@@ -21,7 +21,7 @@ It's built for solo developers who work with AI coding agents (Copilot, Claude, 
 - Unified and side-by-side diff views
 - Syntax highlighting for 185+ languages
 - Collapsible hunks to focus on what matters
-- Full git worktree support
+- Switch between Git worktrees, including repositories that use reftable
 
 ### Comment on Code
 - Click or drag to select lines, then add inline comments
@@ -40,6 +40,12 @@ It's built for solo developers who work with AI coding agents (Copilot, Claude, 
 - All data stays on your machine
 - No accounts, no telemetry, no network calls
 - App Sandbox enabled
+
+### Worktrees and ignored files
+
+Open a checkout to review its changes. The worktree picker lists other checkouts that Nitpick can access. In a **linked reftable worktree**, use Git to commit. Nitpick keeps these checkouts read-only because libgit2 2.0 can write the checkout's HEAD reflog to the main repository.
+
+To use your global ignore rules, choose **Nitpick > Settings > Global Gitignore** and select the file. Nitpick remembers access to that file and reads changes on refresh. Removing it in Settings leaves the original file untouched.
 
 ## Keyboard Shortcuts
 

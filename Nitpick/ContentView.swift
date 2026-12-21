@@ -279,7 +279,8 @@ struct ContentView: View {
             .keyboardShortcut("r")
             .help("Refresh diffs (Cmd+R)")
 
-            if state.repository != nil && state.diffTarget.isWorkingTree {
+            if let worktree = state.selectedWorktree, state.diffTarget.isWorkingTree,
+               worktree.commitUnavailableReason == nil {
                 Button {
                     state.openCommitSheet()
                 } label: {

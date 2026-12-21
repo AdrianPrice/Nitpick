@@ -36,73 +36,69 @@ actor GitService {
     /// Branch names come from libgit2 rather than the `HEAD` files on disk: in reftable repos those
     /// files only hold the placeholder `ref: refs/heads/.invalid`.
     func listWorktrees(repoPath: String) throws -> [Worktree] {
-        let url = URL(fileURLWithPath: repoPath)
-        _ = try openRepo(at: url)
+        let requested = URL(fileURLWithPath: repoPath).resolvingSymlinksInPath()
+        let opened = try openRepo(at: requested)
+        guard let root = try? opened.workingDirectory.resolvingSymlinksInPath() else {
+            throw GitError.commandFailed("This is a bare repository. Open a working directory instead.")
+        }
+        guard root.path == requested.path else {
+            throw GitError.commandFailed(
+                "Git reports a different working directory. Open the checkout root or run git worktree repair if it moved."
+            )
+        }
+        let commonDir = commonGitDir(for: opened)
+        let openedGitDir = opened.path.resolvingSymlinksInPath()
+        let openedIsMain = openedGitDir.path == commonDir.path
 
-        let fm = FileManager.default
-        let commonDir = commonGitDir(forWorktreeAt: url)
-        var worktrees: [Worktree] = []
+        func worktree(_ repo: GitRepo, at url: URL, isMain: Bool) -> Worktree {
+            let name = isMain ? url.lastPathComponent : repo.path.lastPathComponent
+            return Worktree(
+                path: url.path,
+                branch: repo.isHEADDetached ? "\(name) (detached)" : branchName(for: repo),
+                isMain: isMain,
+                commitUnavailableReason: commitUnavailableReason(for: repo)
+            )
+        }
 
-        // The main worktree. When a linked worktree was opened, this may sit outside the
-        // sandbox's security scope, in which case it is skipped.
+        // A separate gitdir can sit inside an unrelated checkout. A stale registration can
+        // also point at a path that has since become a different repository.
+        func verifiedRepo(at url: URL, gitDir: URL) -> GitRepo? {
+            guard let repo = try? openRepo(at: url),
+                  repo.path.resolvingSymlinksInPath().path == gitDir.path,
+                  commonGitDir(for: repo).path == commonDir.path,
+                  (try? repo.workingDirectory.resolvingSymlinksInPath().path) == url.path else { return nil }
+            return repo
+        }
+
+        var worktrees = [worktree(opened, at: root, isMain: openedIsMain)]
         let mainURL = commonDir.deletingLastPathComponent()
-        if let mainRepo = try? openRepo(at: mainURL) {
-            worktrees.append(Worktree(path: mainURL.path, branch: branchName(for: mainRepo), isMain: true))
+        if !openedIsMain, let main = verifiedRepo(at: mainURL, gitDir: commonDir) {
+            worktrees.insert(worktree(main, at: mainURL, isMain: true), at: 0)
         }
 
-        // Linked worktrees are registered under <common dir>/worktrees/<name>/gitdir.
         let worktreesDir = commonDir.appendingPathComponent("worktrees")
-        let entries = ((try? fm.contentsOfDirectory(atPath: worktreesDir.path)) ?? []).sorted()
-        for entry in entries {
-            let gitdirFile = worktreesDir.appendingPathComponent(entry).appendingPathComponent("gitdir")
-            guard let gitdirContent = try? String(contentsOf: gitdirFile, encoding: .utf8) else { continue }
-
-            let linkedPath = gitdirContent.trimmingCharacters(in: .whitespacesAndNewlines)
-            let worktreeURL = URL(fileURLWithPath: linkedPath).deletingLastPathComponent()
-
-            // Skip worktrees that were deleted without `git worktree prune`, or that the
-            // sandbox can't reach.
-            guard fm.isReadableFile(atPath: worktreeURL.path),
-                  let worktreeRepo = try? openRepo(at: worktreeURL) else { continue }
-
-            worktrees.append(Worktree(
-                path: worktreeURL.path,
-                branch: branchName(for: worktreeRepo),
-                isMain: false
-            ))
+        let entries = (try? FileManager.default.contentsOfDirectory(atPath: worktreesDir.path)) ?? []
+        for entry in entries.sorted() {
+            let registration = worktreesDir.appendingPathComponent(entry, isDirectory: true)
+            guard registration.path != openedGitDir.path,
+                  let gitFile = readGitPath(at: registration.appendingPathComponent("gitdir")),
+                  gitFile.lastPathComponent == ".git" else { continue }
+            let url = gitFile.deletingLastPathComponent()
+            guard let repo = verifiedRepo(at: url, gitDir: registration) else { continue }
+            worktrees.append(worktree(repo, at: url, isMain: false))
         }
-
-        // If nothing else could be listed, still show the worktree that was opened.
-        if !worktrees.contains(where: { $0.path == url.path }), let repo = try? openRepo(at: url) {
-            worktrees.insert(Worktree(path: url.path, branch: branchName(for: repo), isMain: false), at: 0)
-        }
-
         return worktrees
     }
 
-    /// The repository's shared git directory (the main worktree's `.git`), found from any worktree.
-    private func commonGitDir(forWorktreeAt url: URL) -> URL {
-        let dotGit = url.appendingPathComponent(".git")
-        var isDir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: dotGit.path, isDirectory: &isDir),
-              !isDir.boolValue,
-              let content = try? String(contentsOf: dotGit, encoding: .utf8) else {
-            return dotGit
-        }
+    private func commonGitDir(for repo: GitRepo) -> URL {
+        readGitPath(at: repo.path.appendingPathComponent("commondir")) ?? repo.path.resolvingSymlinksInPath()
+    }
 
-        // Linked worktree: `.git` is a file containing "gitdir: <main>/.git/worktrees/<name>",
-        // and that directory's `commondir` file points back at the shared git directory.
-        let gitdirPath = content.trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: "gitdir: ", with: "")
-        let worktreeGitDir = URL(fileURLWithPath: gitdirPath, relativeTo: url).standardizedFileURL
-        guard let commondir = try? String(
-            contentsOf: worktreeGitDir.appendingPathComponent("commondir"), encoding: .utf8
-        ) else {
-            return worktreeGitDir
-        }
-        let commondirPath = commondir.trimmingCharacters(in: .whitespacesAndNewlines)
-        return URL(fileURLWithPath: commondirPath, relativeTo: worktreeGitDir.appendingPathComponent(""))
-            .standardizedFileURL
+    /// Both commondir and gitdir paths are relative to the directory containing the file.
+    private func readGitPath(at file: URL) -> URL? {
+        guard let path = try? String(contentsOf: file, encoding: .utf8).trimmingCharacters(in: .newlines),
+              !path.isEmpty else { return nil }
+        return URL(fileURLWithPath: path, relativeTo: file.deletingLastPathComponent()).resolvingSymlinksInPath()
     }
 
     func diff(worktreePath: String) throws -> [DiffFile] {
@@ -118,6 +114,10 @@ actor GitService {
         let url = URL(fileURLWithPath: worktreePath)
         let repo = try openRepo(at: url)
 
+        return try status(in: repo)
+    }
+
+    private func status(in repo: GitRepo) throws -> [(String, FileStatus)] {
         let entries = try repo.status()
         var results: [(String, FileStatus)] = []
 
@@ -179,75 +179,65 @@ actor GitService {
 
     // MARK: - Write Operations
 
-    /// Ensures the repo-local git config has user.name and user.email set.
-    /// This is needed because the App Sandbox prevents libgit2 from reading ~/.gitconfig.
-    func ensureIdentity(name: String, email: String, worktreePath: String) throws {
-        let url = URL(fileURLWithPath: worktreePath)
-
-        // Find the .git directory (could be a file for worktrees pointing elsewhere)
-        let gitPath = url.appendingPathComponent(".git")
-        let configURL: URL
-
+    // libgit2 2.0 writes a linked reftable checkout's HEAD reflog to the main
+    // checkout. Keep review available, but block writes before touching config or index.
+    private func commitUnavailableReason(for repo: GitRepo) -> String? {
         let fm = FileManager.default
-        var isDir: ObjCBool = false
-        if fm.fileExists(atPath: gitPath.path, isDirectory: &isDir), isDir.boolValue {
-            configURL = gitPath.appendingPathComponent("config")
-        } else if fm.fileExists(atPath: gitPath.path) {
-            // .git is a file (worktree) — read the actual gitdir path
-            guard let content = try? String(contentsOf: gitPath, encoding: .utf8),
-                  content.hasPrefix("gitdir: ") else {
-                throw GitError.commandFailed("Cannot locate git config for worktree")
-            }
-            let gitdirPath = content.trimmingCharacters(in: .whitespacesAndNewlines)
-                .replacingOccurrences(of: "gitdir: ", with: "")
-            // For worktrees, write to the shared repo config (parent)
-            let gitdirURL = URL(fileURLWithPath: gitdirPath, relativeTo: url)
-            // Go up from .git/worktrees/<name> to .git/config
-            let repoGitDir = gitdirURL.deletingLastPathComponent().deletingLastPathComponent()
-            configURL = repoGitDir.appendingPathComponent("config")
-        } else {
-            throw GitError.commandFailed("No .git directory found")
+        guard fm.fileExists(atPath: repo.path.appendingPathComponent("commondir").path) else { return nil }
+
+        // The worktree can have config overrides, so also check its actual ref storage.
+        let message = "Use Git to commit in this linked reftable worktree. Nitpick can still review changes here."
+        if fm.fileExists(atPath: repo.path.appendingPathComponent("reftable/tables.list").path) {
+            return message
         }
-
-        // Read existing config
-        var config = (try? String(contentsOf: configURL, encoding: .utf8)) ?? ""
-
-        // Check if [user] section already has the values we need
-        if config.contains("name = \(name)") && config.contains("email = \(email)") {
-            return // Already configured
+        do {
+            let storage = try repo.config.string(forKey: "extensions.refstorage")
+            return storage?.lowercased() == "reftable" ? message : nil
+        } catch where error.code == .notFound {
+            return nil // Traditional files backend.
+        } catch {
+            return "Cannot verify the worktree's reference format. Use Git to commit."
         }
-
-        // Remove existing [user] section if present (we'll rewrite it)
-        if let userRange = config.range(of: #"\[user\][^\[]*"#, options: .regularExpression) {
-            config.removeSubrange(userRange)
-        }
-
-        // Append [user] section
-        let userSection = "\n[user]\n\tname = \(name)\n\temail = \(email)\n"
-        config.append(userSection)
-
-        try config.write(to: configURL, atomically: true, encoding: .utf8)
     }
 
-    /// Stage specific files by their relative paths (one at a time for reliability).
-    func stageFiles(paths: [String], worktreePath: String) throws {
-        let url = URL(fileURLWithPath: worktreePath)
-        let repo = try openRepo(at: url)
+    private func writableRepo(at path: String) throws -> GitRepo {
+        let repo = try openRepo(at: URL(fileURLWithPath: path))
+        if let reason = commitUnavailableReason(for: repo) {
+            throw GitError.commitFailed(reason)
+        }
+        return repo
+    }
 
-        for path in paths {
-            do {
-                try repo.add(path: path)
-            } catch {
-                throw GitError.stagingFailed("\(path): \(error.message)")
-            }
+    /// Let libgit2 locate the local config, including for relative or separate gitdirs.
+    func ensureIdentity(name: String, email: String, worktreePath: String) throws {
+        let repo = try writableRepo(at: worktreePath)
+        do {
+            try repo.config.set("user.name", to: name)
+            try repo.config.set("user.email", to: email)
+        } catch {
+            throw GitError.commitFailed(error.message)
+        }
+    }
+
+    func stageFiles(paths: [String], worktreePath: String) throws {
+        guard !paths.isEmpty else { return } // An empty bulk pathspec matches everything.
+        let repo = try writableRepo(at: worktreePath)
+        let currentPaths = Set(try status(in: repo).map { $0.0 })
+        guard Set(paths).isSubset(of: currentPaths) else {
+            throw GitError.stagingFailed("The file list changed. Refresh and review your selection.")
+        }
+        do {
+            // SwiftGitX's bulk API respects ignore rules. add(path:) force-adds ignored files.
+            try repo.add(paths: paths)
+        } catch {
+            throw GitError.stagingFailed(error.message)
         }
     }
 
     /// Create a commit with the current index (staged files).
     @discardableResult
     func commit(message: String, worktreePath: String) throws -> String {
-        let url = URL(fileURLWithPath: worktreePath)
-        let repo = try openRepo(at: url)
+        let repo = try writableRepo(at: worktreePath)
 
         do {
             let commit = try repo.commit(message: message)

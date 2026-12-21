@@ -17,7 +17,15 @@ struct SidebarView: View {
 
             if state.repository != nil && state.diffTarget.isWorkingTree {
                 Divider()
-                commitSection
+                if let reason = state.selectedWorktree?.commitUnavailableReason {
+                    Label(reason, systemImage: "lock")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding()
+                } else {
+                    commitSection
+                }
             }
         }
         .frame(minWidth: 220)

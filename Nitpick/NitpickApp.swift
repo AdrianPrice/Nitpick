@@ -67,10 +67,15 @@ struct SettingsView: View {
 
                         Spacer()
 
-                        if globalGitignorePath != nil {
+                        if globalGitignorePath != nil || GlobalGitignore.restoreError != nil {
                             Button("Remove") {
-                                GlobalGitignore.clear()
-                                globalGitignorePath = nil
+                                do {
+                                    try GlobalGitignore.clear()
+                                    globalGitignorePath = nil
+                                    globalGitignoreError = nil
+                                } catch {
+                                    globalGitignoreError = error.localizedDescription
+                                }
                             }
                         }
                         Button("Choose…") { chooseGlobalGitignore() }
@@ -109,7 +114,10 @@ struct SettingsView: View {
         }
         .formStyle(.grouped)
         .frame(width: 500, height: 480)
-        .onAppear { globalGitignorePath = GlobalGitignore.currentPath }
+        .onAppear {
+            globalGitignorePath = GlobalGitignore.currentPath
+            globalGitignoreError = GlobalGitignore.restoreError
+        }
     }
 
     private func chooseGlobalGitignore() {

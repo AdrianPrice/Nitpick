@@ -205,6 +205,8 @@ final class AppState {
             }
 
             self.diffFiles = files
+            // The commit sheet can stay open while ignore rules change.
+            selectedFilesForCommit.formIntersection(files.map(\.path))
 
             // Unmark reviewed files whose diff content has changed
             for file in self.diffFiles {
@@ -343,7 +345,7 @@ final class AppState {
     // MARK: - Commit
 
     func openCommitSheet() {
-        guard diffTarget.isWorkingTree else { return }
+        guard diffTarget.isWorkingTree, selectedWorktree?.commitUnavailableReason == nil else { return }
         selectedFilesForCommit = Set(diffFiles.map(\.path))
         commitMessage = ""
         commitError = nil
@@ -352,6 +354,10 @@ final class AppState {
 
     func performCommit() async {
         guard let worktree = selectedWorktree else { return }
+        if let reason = worktree.commitUnavailableReason {
+            commitError = reason
+            return
+        }
         let paths = Array(selectedFilesForCommit)
         guard !paths.isEmpty else {
             commitError = "No files selected"

@@ -17,8 +17,8 @@ nonisolated struct ReviewAnchor: Sendable {
         return Array(hunk[max(0, lower - 2)...min(hunk.count - 1, upper + 2)])
     }
 
-    /// A stale line number is useful for showing lower comparison. It is never enough to
-    /// attach the original note to new code. Require lower unique, same-side quote.
+    /// A stale line number is useful for showing a comparison. It is never enough to
+    /// attach the original note to new code. Require a unique, same-side quote.
     static func locate(_ comment: LineComment, in file: DiffFile, base: String?) -> Self {
         let quote = comment.hunkContext
         let selection = Set(comment.selectedLines.map(\.id))
@@ -46,7 +46,12 @@ nonisolated struct ReviewAnchor: Sendable {
                 }
                 guard candidate == nil else { return .missing } // ambiguous
                 let ids = Set(offsets.map { lines[index + $0].id })
-                candidate = comment.baseRevision == base
+                let sameRange = zip(offsets, comment.selectedLines).allSatisfy { offset, original in
+                    let current = lines[index + offset]
+                    return oldSide ? current.oldLineNumber == original.oldLineNumber
+                                   : current.newLineNumber == original.newLineNumber
+                }
+                candidate = comment.baseRevision == base && sameRange
                     ? Self(status: .unchanged, context: Array(slice), lineIDs: ids)
                     : Self(status: .changed, context: Array(slice))
             }

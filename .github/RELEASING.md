@@ -11,6 +11,12 @@ merges from forks. Apple releases the update automatically after approval.
   commit, the workflow uses the first line of the merge message body (normally the PR
   title). If empty, it uses the last commit subject from the PR. For squash or rebase
   merges, it uses the final commit subject. A trailing PR number is stripped.
+- English regional listings use that summary automatically. For each other
+  listing in App Store Connect, add customer copy to
+  [release_notes.json](scripts/release_notes.json) under the exact summary
+  and locale code, such as `fr-FR`. An explicit regional entry also overrides
+  English. Each value must contain 1–4,000 characters. Review the text with the
+  PR and leave entries for queued releases in place.
 - Review changes to workflows, release scripts, package pins and build settings
   carefully. Only trusted changes should reach `main`.
 - The release archive declares no non-exempt encryption. Reassess this declaration
@@ -77,6 +83,17 @@ resumes processing. Rerunning only a failed job reuses the original plan.
 ```sh
 gh api -X POST repos/AdrianPrice/Nitpick/dispatches -f event_type=retry-app-store-queue
 ```
+
+## Missing localized notes
+
+The submit job checks every locale before it writes any What's New text.
+A missing or invalid translation leaves the uploaded build and its draft
+available for retry. The PR stays queued. Add or correct the translation on
+`main` under the **original queued summary**, keeping its exact punctuation.
+The next queue attempt reads the corrected catalog from the latest workflow
+checkout and retries the original build. A new PR merged to `main` also queues
+its own release, so account for that when preparing the correction. A draft
+already ready for review keeps the notes previously set on it.
 
 ## Offline tests
 

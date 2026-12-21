@@ -103,25 +103,60 @@ class ReleaseTest < Minitest::Test
     assert_empty @api.writes
   end
 
-  def test_submits_only_the_matching_build_and_draft
+  def prepare_localizations(*locales)
     uploaded
     @data['create/appStoreVersions'] = {
       'id' => 'v1.0.2', 'attributes' => { 'appVersionState' => 'PREPARE_FOR_SUBMISSION', 'releaseType' => 'AFTER_APPROVAL' }
     }
-    @data['appStoreVersions/v1.0.2/appStoreVersionLocalizations'] = [{ 'id' => 'en' }]
+    @data['appStoreVersions/v1.0.2/appStoreVersionLocalizations'] = locales.map do |locale|
+      { 'id' => "loc-#{locale}", 'attributes' => { 'locale' => locale } }
+    end
     @data['create/reviewSubmissions'] = { 'id' => 'ours' }
     @data['create/reviewSubmissionItems'] = {}
+  end
+
+  def test_submits_only_the_matching_build_and_draft
+    prepare_localizations('en-AU')
     @release.submit('1.0.2', 'Notes')
 
     version, notes, draft, item, submit = @api.writes
     assert_equal({ platform: 'MAC_OS', versionString: '1.0.2', releaseType: 'AFTER_APPROVAL' }, version[1])
     assert_equal 'b31', version[2].dig(:build, :data, :id)
-    assert_equal ['appStoreVersionLocalizations', 'en', { whatsNew: 'Notes' }], notes
+    assert_equal ['appStoreVersionLocalizations', 'loc-en-AU', { whatsNew: 'Notes' }], notes
     assert_equal 'reviewSubmissions', draft[0]
     assert_equal 'ours', item[2].dig(:reviewSubmission, :data, :id)
     assert_equal 'v1.0.2', item[2].dig(:appStoreVersion, :data, :id)
     assert_equal ['reviewSubmissions', 'ours', { submitted: true }], submit
     assert_equal 5, @api.writes.size
+  end
+
+  def test_all_english_regions_can_use_a_new_summary_without_translations
+    prepare_localizations('en-AU', 'en-CA', 'en-GB', 'en-US')
+    @release.submit('1.0.2', 'Another release')
+    assert_equal ['Another release'] * 4, @api.writes[1, 4].map { |entry| entry.last[:whatsNew] }
+  end
+
+  def test_review_release_has_customer_copy_for_each_language
+    summary = 'Review agent changes across branches, keep feedback between passes and commit selected files safely'
+    locales = %w[ar-SA ca cs da de-DE el es-ES es-MX fi fr-CA fr-FR he hi hr hu id it ja ko ms nl-NL no
+                 pl pt-BR pt-PT ro ru sk sv th tr uk vi zh-Hans zh-Hant]
+    prepare_localizations('en-US', *locales)
+    @release.submit('1.0.2', summary)
+    notes = @api.writes.select { |entry| entry.first == 'appStoreVersionLocalizations' }
+                .to_h { |_, id, attrs| [id, attrs[:whatsNew]] }
+    assert_equal summary, notes.fetch('loc-en-US')
+    locales.each { |locale| refute_equal summary, notes.fetch("loc-#{locale}") }
+    assert_includes notes['loc-fr-FR'], 'branches'
+    assert_includes notes['loc-ja'], 'ブランチ'
+    assert_includes notes['loc-pt-PT'], 'ficheiros'
+  end
+
+  def test_unknown_summary_never_reuses_an_old_translation_or_writes_partial_notes
+    prepare_localizations('en-AU', 'fr-FR')
+    @data['version'] = [current('PREPARE_FOR_SUBMISSION', '31', '1.0.2')]
+    error = assert_raises(RuntimeError) { @release.submit('1.0.2', 'A different release') }
+    assert_includes error.message, 'fr-FR'
+    assert_empty @api.writes
   end
 
   def test_resume_only_submits_a_draft_with_no_other_items

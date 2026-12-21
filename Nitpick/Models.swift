@@ -121,17 +121,19 @@ struct DiffFile: Identifiable {
     }
 }
 
-struct Worktree: Identifiable, Hashable {
+nonisolated struct Worktree: Identifiable, Hashable {
     let id: String  // path-based stable ID
     let path: String
     let branch: String
     let isMain: Bool
+    let commitUnavailableReason: String?
 
-    init(path: String, branch: String, isMain: Bool) {
+    init(path: String, branch: String, isMain: Bool, commitUnavailableReason: String? = nil) {
         self.id = path
         self.path = path
         self.branch = branch
         self.isMain = isMain
+        self.commitUnavailableReason = commitUnavailableReason
     }
 
     func hash(into hasher: inout Hasher) {

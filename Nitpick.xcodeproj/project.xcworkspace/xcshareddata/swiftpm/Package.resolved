@@ -1,5 +1,5 @@
 {
-  "originHash" : "bf918d09d970c2ef7b920ae0a9c86da5ad0d134da1e577388b2a3cc861739bbd",
+  "originHash" : "ddf2cb75bc177986fd6ea910377a2c006dd82c4c103e5924df3a991621705f68",
   "pins" : [
     {
       "identity" : "highlighterswift",
@@ -13,19 +13,19 @@
     {
       "identity" : "libgit2",
       "kind" : "remoteSourceControl",
-      "location" : "https://github.com/ibrahimcetin/libgit2.git",
+      "location" : "https://github.com/michaelloo/libgit2.git",
       "state" : {
-        "revision" : "52287b0914f300f916b58fec80e13d8dd8f6824f",
-        "version" : "1.9.2"
+        "revision" : "c60ca30b0bf7289ad5e0e7ca19cda39a98296dbb",
+        "version" : "2.0.0"
       }
     },
     {
       "identity" : "swiftgitx",
       "kind" : "remoteSourceControl",
-      "location" : "https://github.com/ibrahimcetin/SwiftGitX.git",
+      "location" : "https://github.com/michaelloo/SwiftGitX.git",
       "state" : {
-        "revision" : "fcfb71e3dcbbaa70d120b98b7477ce173074aec3",
-        "version" : "0.4.0"
+        "revision" : "f89a4eda55f604214ffea1a63b78abd7a4a59d08",
+        "version" : "0.5.0"
       }
     }
   ],

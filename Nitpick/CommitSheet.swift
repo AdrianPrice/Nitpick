@@ -180,7 +180,11 @@ struct CommitSheet: View {
 
     private var actionBar: some View {
         VStack(spacing: 8) {
-            if let error = state.commitError {
+            if let reason = state.commitUnavailableReason {
+                Text(reason)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else if let error = state.commitError {
                 errorBanner(error)
             }
 
@@ -207,6 +211,7 @@ struct CommitSheet: View {
                 .buttonStyle(.borderedProminent)
                 .disabled(
                     state.isCommitting
+                    || state.commitUnavailableReason != nil
                     || state.commitMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     || state.selectedFilesForCommit.isEmpty
                 )

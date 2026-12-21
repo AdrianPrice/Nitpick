@@ -31,6 +31,14 @@ final class AppState {
     var selectedFilesForCommit: Set<String> = []  // file paths to stage
     var isCommitting = false
     var commitError: String?
+    private var gitignoreUnavailable = false
+
+    var commitUnavailableReason: String? {
+        if gitignoreUnavailable {
+            return "Global gitignore unavailable. Choose the file again or remove it in Settings to enable commits."
+        }
+        return selectedWorktree?.commitUnavailableReason
+    }
 
     // Computed
     var filteredFiles: [DiffFile] {
@@ -74,20 +82,20 @@ final class AppState {
 
     func openRepository(at url: URL) async {
         let path = url.path
-        guard await gitService.isGitRepository(at: path) else {
-            errorMessage = "Not a git repository: \(path)"
-            return
-        }
-
         do {
+            try await gitService.validateRepository(at: path)
             let worktrees = try await gitService.listWorktrees(repoPath: path)
             repository = Repository(path: path, worktrees: worktrees)
             loadComments()
             errorMessage = nil
 
-            // Auto-select first worktree
-            if let first = worktrees.first {
-                selectWorktree(first)
+            // Select the worktree that was opened; the list also includes its siblings
+            let openedPath = url.resolvingSymlinksInPath().path
+            let opened = worktrees.first {
+                URL(fileURLWithPath: $0.path).resolvingSymlinksInPath().path == openedPath
+            }
+            if let opened = opened ?? worktrees.first {
+                selectWorktree(opened)
             }
         } catch {
             errorMessage = error.localizedDescription
@@ -138,6 +146,7 @@ final class AppState {
 
     func refreshDiff() async {
         guard let worktree = selectedWorktree else { return }
+        gitignoreUnavailable = GlobalGitignore.accessError != nil
         isLoading = true
         defer { isLoading = false }
 
@@ -205,6 +214,8 @@ final class AppState {
             }
 
             self.diffFiles = files
+            // The commit sheet can stay open while ignore rules change.
+            selectedFilesForCommit.formIntersection(files.map(\.path))
 
             // Unmark reviewed files whose diff content has changed
             for file in self.diffFiles {
@@ -343,7 +354,7 @@ final class AppState {
     // MARK: - Commit
 
     func openCommitSheet() {
-        guard diffTarget.isWorkingTree else { return }
+        guard diffTarget.isWorkingTree, commitUnavailableReason == nil else { return }
         selectedFilesForCommit = Set(diffFiles.map(\.path))
         commitMessage = ""
         commitError = nil
@@ -352,6 +363,9 @@ final class AppState {
 
     func performCommit() async {
         guard let worktree = selectedWorktree else { return }
+        // The excludes file can disappear between the last refresh and a click.
+        gitignoreUnavailable = GlobalGitignore.accessError != nil
+        guard commitUnavailableReason == nil else { return }
         let paths = Array(selectedFilesForCommit)
         guard !paths.isEmpty else {
             commitError = "No files selected"

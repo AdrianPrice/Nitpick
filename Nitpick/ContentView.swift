@@ -71,6 +71,10 @@ struct ContentView: View {
                 await state.refreshDiff()
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .globalGitignoreChanged)) { _ in
+            guard state.repository != nil else { return }
+            Task { await state.refreshDiff() }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .openRepository)) { _ in
             openRepo()
         }
@@ -275,7 +279,7 @@ struct ContentView: View {
             .keyboardShortcut("r")
             .help("Refresh diffs (Cmd+R)")
 
-            if state.repository != nil && state.diffTarget.isWorkingTree {
+            if state.selectedWorktree != nil, state.diffTarget.isWorkingTree, state.commitUnavailableReason == nil {
                 Button {
                     state.openCommitSheet()
                 } label: {

@@ -148,11 +148,16 @@ extension GitService {
                 guard git_revparse_single(&parent, handle, previousID) == 0 else { throw stale }
             }
             defer { git_object_free(parent) }
-            // Updating the expected branch with an explicit first parent
-            // makes libgit2 check that the branch still points to that parent.
             var id = git_oid()
-            guard git_commit_create(&id, handle, expected.branchRef, signature, signature,
-                                    nil, message, tree, parent == nil ? 0 : 1, &parent) == 0 else {
+            if parent == nil {
+                // Write the object first, leaving a concurrently created branch alone.
+                guard git_commit_create(&id, handle, nil, signature, signature, nil, message, tree, 0, nil) == 0 else {
+                    throw GitError.commitFailed("Cannot create the initial commit.")
+                }
+                try createInitialBranch(handle, name: expected.branchRef, commit: &id, identity: identity)
+            } else if git_commit_create(&id, handle, expected.branchRef, signature, signature,
+                                        nil, message, tree, 1, &parent) != 0 {
+                // libgit2 checks that the branch still points to the supplied parent.
                 throw GitError.commitFailed("Cannot update the branch. Check Git status and refresh.")
             }
             let result = String(cString: git_oid_tostr_s(&id))
@@ -160,6 +165,19 @@ extension GitService {
                 throw GitError.commitFailed("Created \(result), but the index could not be updated. Check git status before retrying.")
             }
             return result
+        }
+    }
+
+    func createInitialBranch(_ repo: OpaquePointer, name: String, commit: inout git_oid, identity: CommitIdentity) throws {
+        // An all-zero expected ID requires the branch to still be absent under
+        // the ref lock. The reflog identity is local to this repository handle.
+        var missing = git_oid()
+        missing.type = commit.type
+        var created: OpaquePointer?
+        defer { git_reference_free(created) }
+        guard git_repository_set_ident(repo, identity.name, identity.email) == 0,
+              git_reference_create_matching(&created, repo, name, &commit, 0, &missing, "commit (initial)") == 0 else {
+            throw GitError.commitFailed("Cannot create the branch. Check Git status and refresh.")
         }
     }
 

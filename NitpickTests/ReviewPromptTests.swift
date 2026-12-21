@@ -172,3 +172,17 @@ struct ReviewPromptTests {
         #expect(tracked(limit + "a").displayLimitReason?.contains("16 KiB") == true)
     }
 }
+
+extension ReviewPromptTests {
+    @Test func changingOnlyUnicodeNormalizationStillUpdatesTheCopiedVersion() throws {
+        let state = review()
+        let note = try #require(state.comments.first)
+        state.updateComment(note.id, text: "caf\u{e9}")
+        let preview = state.quickPrompt()
+        let replacement = "cafe\u{301}"
+        state.updateComment(note.id, text: replacement)
+        #expect(state.comments[0].text.utf8.elementsEqual(replacement.utf8))
+        #expect(state.quickPrompt().versions != preview.versions)
+        #expect(!state.copy(preview) { _ in true })
+    }
+}

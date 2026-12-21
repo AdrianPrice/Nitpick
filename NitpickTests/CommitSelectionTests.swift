@@ -4,6 +4,22 @@ import Testing
 
 struct CommitSelectionTests {
     @MainActor
+    @Test(arguments: ["route-[id].swift", "#scratch", "*.swift"])
+    func stagingMatchesOnlyTheSelectedFilename(_ selected: String) async throws {
+        let repo = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: repo) }
+        let service = try await prepareRepository(at: repo)
+        try "!*\n".write(to: repo.appendingPathComponent(".git/info/exclude"), atomically: true, encoding: .utf8)
+        for name in [selected, "route-i.swift"] {
+            try "fixture\n".write(to: repo.appendingPathComponent(name), atomically: true, encoding: .utf8)
+        }
+        try await service.stageFiles(paths: [selected], worktreePath: repo.path)
+        let id = try await service.commit(message: "Only the selected file", worktreePath: repo.path)
+        let changes = try await service.diffCommit(worktreePath: repo.path, commitId: id)
+        #expect(changes.map(\.path) == [selected])
+    }
+
+    @MainActor
     @Test func refreshDropsNewlyIgnoredFilesFromOpenCommitSheet() async throws {
         let repo = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: repo) }

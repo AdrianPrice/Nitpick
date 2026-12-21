@@ -31,6 +31,14 @@ final class AppState {
     var selectedFilesForCommit: Set<String> = []  // file paths to stage
     var isCommitting = false
     var commitError: String?
+    private var gitignoreUnavailable = false
+
+    var commitUnavailableReason: String? {
+        if gitignoreUnavailable {
+            return "Global gitignore unavailable. Choose the file again or remove it in Settings to enable commits."
+        }
+        return selectedWorktree?.commitUnavailableReason
+    }
 
     // Computed
     var filteredFiles: [DiffFile] {
@@ -138,6 +146,7 @@ final class AppState {
 
     func refreshDiff() async {
         guard let worktree = selectedWorktree else { return }
+        gitignoreUnavailable = GlobalGitignore.accessError != nil
         isLoading = true
         defer { isLoading = false }
 
@@ -345,7 +354,7 @@ final class AppState {
     // MARK: - Commit
 
     func openCommitSheet() {
-        guard diffTarget.isWorkingTree, selectedWorktree?.commitUnavailableReason == nil else { return }
+        guard diffTarget.isWorkingTree, commitUnavailableReason == nil else { return }
         selectedFilesForCommit = Set(diffFiles.map(\.path))
         commitMessage = ""
         commitError = nil
@@ -354,10 +363,9 @@ final class AppState {
 
     func performCommit() async {
         guard let worktree = selectedWorktree else { return }
-        if let reason = worktree.commitUnavailableReason {
-            commitError = reason
-            return
-        }
+        // The excludes file can disappear between the last refresh and a click.
+        gitignoreUnavailable = GlobalGitignore.accessError != nil
+        guard commitUnavailableReason == nil else { return }
         let paths = Array(selectedFilesForCommit)
         guard !paths.isEmpty else {
             commitError = "No files selected"

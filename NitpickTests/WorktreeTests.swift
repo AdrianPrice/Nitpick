@@ -33,6 +33,13 @@ struct WorktreeTests {
             #expect(Set(trees.map(\.displayName)) == Set(["main", "first (detached)", "second (detached)"]))
             #expect(trees.allSatisfy { $0.commitUnavailableReason == nil })
         }
+
+        try Self.write("\(commit)\n", to: git.appendingPathComponent("HEAD"))
+        let duplicateName = root.appendingPathComponent("alt/main")
+        try Self.addLinked("main", to: git, at: duplicateName, head: commit)
+        let detached = try await service.listWorktrees(repoPath: main.path)
+        #expect(detached.count == 4)
+        #expect(Set(detached.map(\.displayName)).count == 4)
     }
 
     @Test func linkedReftableWorktreeCanBeReviewedButNotModified() async throws {
@@ -82,6 +89,7 @@ struct WorktreeTests {
         let trees = try await service.listWorktrees(repoPath: linked.path)
         #expect(trees.map(\.path) == [linked.path])
         #expect(trees.first?.isMain == false)
+        #expect(trees.first?.branch == "feature")
         await #expect(throws: GitService.GitError.self) {
             try await service.listWorktrees(repoPath: root.path)
         }

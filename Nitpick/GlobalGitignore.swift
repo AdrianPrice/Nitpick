@@ -9,6 +9,18 @@ enum GlobalGitignore {
 
     static var currentPath: String? { accessedURL?.path }
 
+    static var accessError: String? {
+        if let restoreError { return restoreError }
+        guard let path = currentPath else { return nil }
+        var isDirectory: ObjCBool = false
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: path, isDirectory: &isDirectory), !isDirectory.boolValue,
+              fm.isReadableFile(atPath: path) else {
+            return "The selected global gitignore is unavailable."
+        }
+        return nil
+    }
+
     // libgit2 reads ~/.gitconfig from the account home even under App Sandbox.
     // Give this process its own XDG directory before the first repository opens.
     private static let configRoot = URL.applicationSupportDirectory.appending(path: "Nitpick/xdg")

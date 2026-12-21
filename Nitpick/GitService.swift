@@ -1,5 +1,6 @@
 import Foundation
 import SwiftGitX
+import libgit2
 
 // MARK: - Git Service (libgit2-based via SwiftGitX)
 
@@ -54,7 +55,7 @@ actor GitService {
             let name = isMain ? url.lastPathComponent : repo.path.lastPathComponent
             return Worktree(
                 path: url.path,
-                branch: repo.isHEADDetached ? "\(name) (detached)" : branchName(for: repo),
+                branch: branchName(for: repo, checkoutName: name, isMain: isMain),
                 isMain: isMain,
                 commitUnavailableReason: commitUnavailableReason(for: repo)
             )
@@ -220,17 +221,35 @@ actor GitService {
     }
 
     func stageFiles(paths: [String], worktreePath: String) throws {
-        guard !paths.isEmpty else { return } // An empty bulk pathspec matches everything.
+        guard !paths.isEmpty else { return }
         let repo = try writableRepo(at: worktreePath)
         let currentPaths = Set(try status(in: repo).map { $0.0 })
-        guard Set(paths).isSubset(of: currentPaths) else {
+        var selected = Set(paths)
+        guard selected.isSubset(of: currentPaths) else {
             throw GitError.stagingFailed("The file list changed. Refresh and review your selection.")
         }
-        do {
-            // SwiftGitX's bulk API respects ignore rules. add(path:) force-adds ignored files.
-            try repo.add(paths: paths)
-        } catch {
-            throw GitError.stagingFailed(error.message)
+
+        // SwiftGitX's single-file add bypasses ignores. Its bulk add can expand
+        // filenames as patterns in libgit2 2.0. Filter the eligible changes by
+        // literal path in the synchronous callback, then write the index once.
+        try withRepositoryHandle(repo) { handle in
+            var index: OpaquePointer?
+            guard git_repository_index(&index, handle) == 0, let index else {
+                throw GitError.stagingFailed("Could not open the Git index.")
+            }
+            defer { git_index_free(index) }
+
+            let result = withUnsafeMutablePointer(to: &selected) { selection in
+                git_index_add_all(index, nil, 0, { path, _, payload in
+                    guard let path, let payload else { return -1 }
+                    let paths = payload.assumingMemoryBound(to: Set<String>.self).pointee
+                    return paths.contains(String(cString: path)) ? 0 : 1
+                }, selection)
+            }
+            guard result == 0, git_index_write(index) == 0 else {
+                let message = git_error_last().map { String(cString: $0.pointee.message) }
+                throw GitError.stagingFailed(message ?? "Could not update the Git index.")
+            }
         }
     }
 
@@ -258,13 +277,34 @@ actor GitService {
         }
     }
 
-    private func branchName(for repo: GitRepo) -> String {
-        do {
-            let branch = try repo.branch.current
-            return branch.name
-        } catch {
-            return "(detached)"
+    // SwiftGitX owns libgit2's lifetime but doesn't expose its repository handle.
+    private func withRepositoryHandle<T>(_ repo: GitRepo, _ body: (OpaquePointer) throws -> T) throws -> T {
+        try withExtendedLifetime(repo) {
+            var handle: OpaquePointer?
+            guard git_repository_open(&handle, try repo.workingDirectory.path) == 0, let handle else {
+                throw GitError.commandFailed("Could not open the Git working directory.")
+            }
+            defer { git_repository_free(handle) }
+            return try body(handle)
         }
+    }
+
+    private func branchName(for repo: GitRepo, checkoutName: String, isMain: Bool) -> String {
+        if repo.isHEADDetached {
+            return isMain ? "\(checkoutName) (main, detached)" : "\(checkoutName) (detached)"
+        }
+        if let branch = try? repo.branch.current { return branch.name }
+
+        // An unborn branch has a symbolic HEAD but no commit to resolve yet.
+        return (try? withRepositoryHandle(repo) { handle in
+            var head: OpaquePointer?
+            guard git_reference_lookup(&head, handle, "HEAD") == 0, let head else { return checkoutName }
+            defer { git_reference_free(head) }
+            guard let target = git_reference_symbolic_target(head) else { return checkoutName }
+            let name = String(cString: target)
+            let prefix = "refs/heads/"
+            return name.hasPrefix(prefix) ? String(name.dropFirst(prefix.count)) : checkoutName
+        }) ?? checkoutName
     }
 
     private func mapStatus(_ statuses: [StatusEntry.Status]) -> FileStatus {

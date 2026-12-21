@@ -116,7 +116,7 @@ struct SettingsView: View {
         .frame(width: 500, height: 480)
         .onAppear {
             globalGitignorePath = GlobalGitignore.currentPath
-            globalGitignoreError = GlobalGitignore.restoreError
+            globalGitignoreError = GlobalGitignore.accessError
         }
     }
 

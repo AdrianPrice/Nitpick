@@ -88,8 +88,9 @@ nonisolated struct DiffHunk: Identifiable, Sendable {
 nonisolated struct DiffFile: Identifiable, Sendable {
     let id: String  // stable ID based on file path
     let path: String
-    let status: FileStatus
+    var status: FileStatus
     let isBinary: Bool
+    var previewUnavailableReason: String?
     var hunks: [DiffHunk]
 
     init(path: String, status: FileStatus, hunks: [DiffHunk], isBinary: Bool = false) {
@@ -127,7 +128,7 @@ nonisolated struct DiffFile: Identifiable, Sendable {
     }
 }
 
-nonisolated struct Worktree: Identifiable, Hashable {
+nonisolated struct Worktree: Identifiable, Hashable, Sendable {
     let id: String  // path-based stable ID
     let path: String
     let branch: String
@@ -170,7 +171,7 @@ struct Repository {
 // MARK: - Diff Target
 
 /// What the diff is comparing: working tree changes or a specific commit vs its parent.
-enum DiffTarget: Hashable, Identifiable, Codable {
+nonisolated enum DiffTarget: Hashable, Identifiable, Codable, Sendable {
     case workingTree
     case commit(CommitInfo)
     case comparison(BranchComparison)
@@ -198,7 +199,7 @@ enum DiffTarget: Hashable, Identifiable, Codable {
 }
 
 /// Lightweight commit info, decoupled from SwiftGitX types.
-struct CommitInfo: Hashable, Identifiable, Codable {
+nonisolated struct CommitInfo: Hashable, Identifiable, Codable, Sendable {
     let id: String        // full SHA hex
     let summary: String
     let message: String
@@ -210,10 +211,18 @@ struct CommitInfo: Hashable, Identifiable, Codable {
 
 // MARK: - Comment Model
 
-struct LineComment: Identifiable, Codable {
+nonisolated struct LineComment: Identifiable, Codable, Sendable {
     let id: UUID
     let fileId: String
-    let lineIds: Set<UUID>        // all lines this comment covers
+    // Current render identifiers are rebuilt from the immutable quote on every load.
+    var lineIds: Set<UUID>
+    let selectedLines: [DiffLine]
+    let baseRevision: String?
+    var version: UUID
+    var isResolved = false
+    var lastCopiedAt: Date?
+    var lastCopiedVersion: UUID?
+    var wasCopied: Bool { lastCopiedVersion == version }
     let filePath: String
     let startLineNumber: Int?
     let endLineNumber: Int?
@@ -234,11 +243,16 @@ struct LineComment: Identifiable, Codable {
         lineContent: String,
         text: String,
         hunkContext: [DiffLine],
-        diffTarget: DiffTarget = .workingTree
+        diffTarget: DiffTarget = .workingTree,
+        selectedLines: [DiffLine]? = nil,
+        baseRevision: String? = nil
     ) {
         self.id = id
         self.fileId = fileId
         self.lineIds = lineIds
+        self.version = UUID()
+        self.selectedLines = selectedLines ?? hunkContext.filter { lineIds.contains($0.id) }
+        self.baseRevision = baseRevision
         self.filePath = filePath
         self.startLineNumber = startLineNumber
         self.endLineNumber = endLineNumber

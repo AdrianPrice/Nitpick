@@ -1,5 +1,5 @@
 //
-//  Diff_PrompterUITestsLaunchTests.swift
+//  LaunchScreenshotTests.swift
 //  Diff PrompterUITests
 //
 //  Created by Adrian Price on 25/4/2026.
@@ -7,7 +7,7 @@
 
 import XCTest
 
-final class Diff_PrompterUITestsLaunchTests: XCTestCase {
+final class LaunchScreenshotTests: XCTestCase {
 
     override class var runsForEachTargetApplicationUIConfiguration: Bool {
         true

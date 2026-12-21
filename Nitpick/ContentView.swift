@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 struct ContentView: View {
     @State var state = AppState()
     @State private var showClearConfirmation = false
-    @State private var showClearAfterCopy = false
+    @State private var confirmation: AppState.ForgetConfirmation?
     @State private var showError = false
     @State private var activeSecurityScopedURL: URL?
     @Environment(\.colorScheme) private var colorScheme
@@ -13,7 +13,47 @@ struct ContentView: View {
         NavigationSplitView {
             SidebarView(state: state)
         } detail: {
-            detailView
+            VStack(spacing: 0) {
+                if let id = state.pendingReattachment,
+                   let note = state.comments.first(where: { $0.id == id }) {
+                    HStack {
+                        Label("Select replacement lines for “\(note.text)”", systemImage: "link")
+                            .lineLimit(1)
+                        Spacer()
+                        Button("Cancel") { state.pendingReattachment = nil }
+                    }
+                    .padding(10)
+                    .background(.blue.opacity(0.1))
+                }
+                detailView
+                if state.repository != nil {
+                    DiffDraftEditor(state: state)
+                    if state.commentCount > 0 { commentActionBar }
+                }
+            }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if let warning = state.reviewWarning {
+                HStack {
+                    Label(warning, systemImage: "exclamationmark.triangle")
+                    Spacer()
+                    if let url = state.recoveryURL, FileManager.default.fileExists(atPath: url.path) {
+                        Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                    }
+                    Button("Retry") { Task { await state.retryReviewStorage() } }
+                    Button("Export Review…") {
+                        let panel = NSSavePanel()
+                        panel.nameFieldStringValue = "Nitpick review.json"
+                        panel.allowedContentTypes = [.json]
+                        if panel.runModal() == .OK, let url = panel.url {
+                            do { try state.exportReview(to: url) }
+                            catch { state.errorMessage = error.localizedDescription }
+                        }
+                    }
+                }
+                .padding(8)
+                .background(.yellow.opacity(0.15))
+            }
         }
         .navigationTitle(state.repository?.name ?? "Nitpick")
         .toolbar {
@@ -38,22 +78,17 @@ struct ContentView: View {
         .onChange(of: state.errorMessage) { _, newValue in
             showError = newValue != nil
         }
-        .alert("Clear Comments?", isPresented: $showClearConfirmation) {
-            Button("Clear All", role: .destructive) { state.clearComments() }
-            Button("Keep", role: .cancel) {}
-        } message: {
-            Text("Remove all \(state.commentCount) comments? This cannot be undone.")
+        .alert("Forget this review?", isPresented: $showClearConfirmation, presenting: confirmation) { token in
+            Button("Forget Review", role: .destructive) { state.forgetReview(token) }
+            Button("Cancel", role: .cancel) {}
+        } message: { token in
+            Text("Delete comments, drafts and progress for every target on \(token.identity.branch) in \(token.identity.checkout)? This cannot be undone.")
         }
-        .alert("Clear Comments?", isPresented: $showClearAfterCopy) {
-            Button("Clear All", role: .destructive) { state.clearComments() }
-            Button("Keep", role: .cancel) {}
-        } message: {
-            Text("Prompt copied. Would you like to clear your \(state.commentCount) comments?")
+        .onReceive(NotificationCenter.default.publisher(for: .reviewsRemoved)) { notification in
+            if let urls = notification.object as? Set<URL> { state.reviewsRemoved(urls) }
         }
         .sheet(isPresented: $state.showPromptPreview) {
-            PromptPreviewSheet(state: state) {
-                showClearAfterCopy = true
-            }
+            PromptPreviewSheet(state: state)
         }
         .sheet(isPresented: $state.showCommitSheet) {
             CommitSheet(state: state)
@@ -81,6 +116,14 @@ struct ContentView: View {
         .focusedSceneValue(\.appState, state)
     }
 
+    private var reattachHandler: (([DiffLine], DiffFile, [DiffLine]) -> Void)? {
+        guard let id = state.pendingReattachment else { return nil }
+        return { lines, file, _ in
+            state.reattach(id, to: lines, in: file)
+            state.pendingReattachment = nil
+        }
+    }
+
     // MARK: - Detail View
 
     @ViewBuilder
@@ -90,39 +133,55 @@ struct ContentView: View {
                 fileHeaderBar(file)
                 Divider()
 
-                if file.isBinary {
+                if let reason = file.displayLimitReason {
+                    ContentUnavailableView("Preview Unavailable", systemImage: "doc",
+                                           description: Text(reason))
+                        .frame(maxHeight: .infinity)
+                } else if file.isBinary {
                     ContentUnavailableView(
                         "Binary File",
                         systemImage: "doc.zipper",
                         description: Text("Binary files cannot be displayed as a diff.")
                     )
                     .frame(maxHeight: .infinity)
-                } else if file.allLines.count > 10_000 {
-                    ContentUnavailableView(
-                        "Large File",
-                        systemImage: "exclamationmark.triangle",
-                        description: Text("This file has \(file.allLines.count) lines. Displaying it may affect performance.")
-                    )
-                    .frame(maxHeight: .infinity)
+                } else if file.hunks.isEmpty {
+                    ContentUnavailableView("No line changes", systemImage: "doc",
+                        description: Text("This change has no text to display. Check the file status or permissions."))
                 } else {
+                    if state.currentComments.isEmpty && state.diffDraft == nil && state.pendingReattachment == nil {
+                        Text("Click or drag lines to comment. Your prompt will include the file, lines and request.")
+                            .font(.callout).foregroundStyle(.secondary)
+                            .padding(8)
+                    }
                     switch state.diffViewMode {
                     case .unified:
-                        UnifiedDiffView(file: file, state: state)
+                        UnifiedDiffView(file: file, state: state, reattachHandler: reattachHandler)
                     case .sideBySide:
-                        SideBySideDiffView(file: file, state: state)
+                        SideBySideDiffView(file: file, state: state, reattachHandler: reattachHandler)
                     }
-                }
-
-                if state.commentCount > 0 {
-                    commentActionBar
                 }
             }
         } else if state.repository != nil {
-            ContentUnavailableView(
-                "Select a File",
-                systemImage: "doc.text",
-                description: Text("Choose a file from the sidebar to view its diff")
-            )
+            if state.isLoading {
+                Color.clear
+            } else if state.loadFailed {
+                ContentUnavailableView("Couldn’t load this review", systemImage: "exclamationmark.triangle",
+                                       description: Text("Refresh or choose another target."))
+            } else if !state.diffFiles.isEmpty {
+                ContentUnavailableView("Select a file", systemImage: "doc.text")
+            } else if state.diffTarget.isWorkingTree {
+                ContentUnavailableView {
+                    Label("Working tree is clean", systemImage: "checkmark.circle")
+                } description: {
+                    Text(state.recentCommits.isEmpty ? "No commits yet." : "Review committed changes instead.")
+                } actions: {
+                    if let latest = state.recentCommits.first {
+                        Button("Review latest commit") { state.selectDiffTarget(.commit(latest)) }
+                    }
+                }
+            } else {
+                ContentUnavailableView("No changes in this comparison", systemImage: "equal.circle")
+            }
         } else {
             welcomeView
         }
@@ -137,7 +196,13 @@ struct ContentView: View {
                 .foregroundStyle(.secondary)
             Text("Open a Git Repository")
                 .font(.title2)
-            Text("Use File > Open or drag a repository folder here")
+            Text("Select changed lines and turn your feedback into a prompt for your coding agent.")
+                .foregroundStyle(.secondary)
+            Text("Example · Reader.swift, line 12 — Return nil for an empty list.")
+                .font(.system(.callout, design: .monospaced))
+                .padding(12)
+                .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+            Text("Use File → Open or drag a repository folder here")
                 .foregroundStyle(.secondary)
             Button("Open Repository...") {
                 openRepo()
@@ -205,57 +270,23 @@ struct ContentView: View {
     // MARK: - Comment Action Bar
 
     private var commentActionBar: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "bubble.left.and.bubble.right.fill")
-                .foregroundStyle(.blue)
-
-            let files = state.commentedFileCount
-            let targets = state.commentedTargetCount
-            let base = "\(state.commentCount) comment\(state.commentCount == 1 ? "" : "s") across \(files) file\(files == 1 ? "" : "s")"
-            if targets > 1 {
-                Text("\(base) across \(targets) commits")
-                    .font(.callout.weight(.medium))
-            } else {
-                Text(base)
-                    .font(.callout.weight(.medium))
-            }
-
+        HStack {
+            Label("\(state.comments.filter { !$0.isResolved }.count) open · \(state.commentCount) total",
+                  systemImage: "bubble.left.and.bubble.right")
+                .lineLimit(1)
             Spacer()
-
-            Button {
-                showClearConfirmation = true
-            } label: {
-                Text("Clear All")
-                    .font(.callout)
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
-
-            Button {
-                state.previewPrompt()
-            } label: {
-                Label("Preview", systemImage: "eye")
-                    .font(.callout.weight(.medium))
-            }
-            .buttonStyle(.bordered)
-            .keyboardShortcut("p", modifiers: [.command, .shift])
-
-            Button {
-                state.generatePrompt()
-                showClearAfterCopy = true
-            } label: {
-                Label("Copy Prompt", systemImage: "doc.on.clipboard")
-                    .font(.callout.weight(.medium))
-            }
-            .buttonStyle(.borderedProminent)
-            .keyboardShortcut("c", modifiers: [.command, .shift])
+            Button("Review & Copy…") { state.previewPrompt() }
+                .accessibilityIdentifier("review.open")
+                .disabled(state.isLoading)
+            Button("Copy \(state.readyToCopy.count)") { state.generatePrompt() }
+                .buttonStyle(.borderedProminent)
+                .disabled(state.readyToCopy.isEmpty)
+                .help("Copy open, unchanged requests from this target with nearby lines")
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .background(.bar)
         .overlay(alignment: .top) { Divider() }
-        .transition(.move(edge: .bottom).combined(with: .opacity))
-        .animation(.easeInOut(duration: 0.2), value: state.commentCount)
     }
 
     // MARK: - Toolbar
@@ -279,12 +310,24 @@ struct ContentView: View {
             .keyboardShortcut("r")
             .help("Refresh diffs (Cmd+R)")
 
+            if state.repository != nil {
+                Menu {
+                    Button("Forget This Review…", role: .destructive) {
+                        confirmation = state.forgetConfirmation
+                        showClearConfirmation = confirmation != nil
+                    }
+                    .disabled(state.forgetConfirmation == nil)
+                } label: {
+                    Label("Review Options", systemImage: "ellipsis.circle")
+                }
+            }
             if state.selectedWorktree != nil, state.diffTarget.isWorkingTree, state.commitUnavailableReason == nil {
                 Button {
                     state.openCommitSheet()
                 } label: {
-                    Label("Select Files...", systemImage: "checklist")
+                    Label("Choose Files to Commit…", systemImage: "checklist")
                 }
+                .disabled(state.isCommitting || state.isLoading || state.diffFiles.isEmpty)
                 .help("Choose specific files to commit")
             }
         }
@@ -305,7 +348,11 @@ struct ContentView: View {
             .animation(.easeInOut, value: state.showCopiedToast)
     }
 
-    // MARK: - Actions
+}
+
+// MARK: - Repository access
+
+extension ContentView {
 
     private func openRepo() {
         let panel = NSOpenPanel()
@@ -315,27 +362,23 @@ struct ContentView: View {
         panel.message = "Select a git repository root directory"
 
         if panel.runModal() == .OK, let url = panel.url {
-            releaseSecurityScopedResource()
-            Task {
-                await state.openRepository(at: url)
-                saveLastRepo(url)
-            }
+            Task { await replaceRepository(url) }
         }
     }
 
     private func handleDrop(_ providers: [NSItemProvider]) {
-        for provider in providers {
-            provider.loadItem(forTypeIdentifier: "public.file-url", options: nil) { item, _ in
-                if let data = item as? Data,
-                   let url = URL(dataRepresentation: data, relativeTo: nil) {
-                    Task { @MainActor in
-                        releaseSecurityScopedResource()
-                        await state.openRepository(at: url)
-                        saveLastRepo(url)
-                    }
-                }
+        providers.first?.loadItem(forTypeIdentifier: "public.file-url", options: nil) { item, _ in
+            if let data = item as? Data,
+               let url = URL(dataRepresentation: data, relativeTo: nil) {
+                Task { @MainActor in await replaceRepository(url) }
             }
         }
+    }
+
+    private func replaceRepository(_ url: URL) async {
+        guard await state.openRepository(at: url) else { return }
+        releaseSecurityScopedResource()
+        saveLastRepo(url)
     }
 
     private func releaseSecurityScopedResource() {
@@ -352,13 +395,21 @@ struct ContentView: View {
                 relativeTo: nil
             )
             UserDefaults.standard.set(bookmarkData, forKey: "lastRepoBookmark")
+            UserDefaults.standard.removeObject(forKey: "lastRepoPath")
         } catch {
             // Fallback: save path (won't work under sandbox on relaunch but keeps old behavior)
+            UserDefaults.standard.removeObject(forKey: "lastRepoBookmark")
             UserDefaults.standard.set(url.path, forKey: "lastRepoPath")
         }
     }
 
     private func restoreLastRepo() {
+        #if DEBUG
+        if ReviewSmokeFixture.enabled {
+            Task { state = await ReviewSmokeFixture.open() }
+            return
+        }
+        #endif
         // Try bookmark first (sandbox-compatible)
         if let bookmarkData = UserDefaults.standard.data(forKey: "lastRepoBookmark") {
             var isStale = false
@@ -373,14 +424,15 @@ struct ContentView: View {
             }
 
             guard url.startAccessingSecurityScopedResource() else { return }
-            activeSecurityScopedURL = url
-
-            // If the bookmark was stale, re-save it
-            if isStale {
-                saveLastRepo(url)
+            Task {
+                guard await state.openRepository(at: url) else {
+                    url.stopAccessingSecurityScopedResource()
+                    return
+                }
+                releaseSecurityScopedResource()
+                activeSecurityScopedURL = url
+                if isStale { saveLastRepo(url) }
             }
-
-            Task { await state.openRepository(at: url) }
             return
         }
 
@@ -402,6 +454,7 @@ struct ContentView: View {
         case .deleted: return .red
         case .renamed: return .blue
         case .untracked: return .gray
+        case .conflicted: return .red
         }
     }
 }

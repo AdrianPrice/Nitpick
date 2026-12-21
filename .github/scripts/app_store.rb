@@ -132,9 +132,7 @@ class Release
     raise 'Unexpected release setting.' unless store_version.dig('attributes', 'releaseType') == 'AFTER_APPROVAL'
 
     if store_version.dig('attributes', 'appVersionState') == 'PREPARE_FOR_SUBMISSION'
-      locales = @api.get("appStoreVersions/#{id}/appStoreVersionLocalizations", 'limit' => 50).fetch('data')
-      raise 'No App Store localizations found.' if locales.empty?
-      locales.each { |locale| @api.update('appStoreVersionLocalizations', locale.fetch('id'), whatsNew: notes) }
+      update_notes(id, notes)
       drafts = @api.get('reviewSubmissions', 'filter[app]' => APP, 'filter[platform]' => PLATFORM,
                         'filter[state]' => 'READY_FOR_REVIEW', 'include' => 'items')
       empty = drafts.fetch('data').find { |d| d.dig('relationships', 'items', 'data') == [] }
@@ -147,6 +145,27 @@ class Release
   end
 
   private
+
+  def update_notes(id, notes)
+    response = @api.get("appStoreVersions/#{id}/appStoreVersionLocalizations", 'limit' => 50)
+    raise 'Incomplete list of App Store localizations.' if response.dig('links', 'next')
+    locales = response.fetch('data')
+    raise 'No App Store localizations found.' if locales.empty?
+
+    # The submit runner can be newer than the queued merge. Match its exact
+    # reviewed summary, and validate every translation before the first PATCH.
+    catalog = File.join(__dir__, 'release_notes.json')
+    translations = File.exist?(catalog) ? JSON.parse(File.read(catalog)).fetch(notes, {}) : {}
+    updates = locales.map do |entry|
+      locale = entry.fetch('attributes').fetch('locale')
+      text = translations.fetch(locale) { notes if locale == 'en' || locale.start_with?('en-') }
+      unless text.is_a?(String) && (1..4000).cover?(text.strip.size)
+        raise "Missing or invalid What's New for #{locale}. Check release_notes.json before retrying."
+      end
+      [entry.fetch('id'), text.strip]
+    end
+    updates.each { |key, text| @api.update('appStoreVersionLocalizations', key, whatsNew: text) }
+  end
 
   def components(version)
     version.split('.').map { |n| Integer(n, 10) }

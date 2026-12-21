@@ -11,6 +11,12 @@ merges from forks. Apple releases the update automatically after approval.
   commit, the workflow uses the first line of the merge message body (normally the PR
   title). If empty, it uses the last commit subject from the PR. For squash or rebase
   merges, it uses the final commit subject. A trailing PR number is stripped.
+- English regional listings use that summary automatically. For each other
+  listing in App Store Connect, add customer copy to
+  [release_notes.json](scripts/release_notes.json) under the exact summary
+  and locale code, such as `fr-FR`. An explicit regional entry also overrides
+  English. Each value must contain 1–4,000 characters. Review the text with the
+  PR and leave entries for queued releases in place.
 - Review changes to workflows, release scripts, package pins and build settings
   carefully. Only trusted changes should reach `main`.
 - The release archive declares no non-exempt encryption. Reassess this declaration
@@ -78,6 +84,32 @@ resumes processing. Rerunning only a failed job reuses the original plan.
 gh api -X POST repos/AdrianPrice/Nitpick/dispatches -f event_type=retry-app-store-queue
 ```
 
+## Missing localized notes
+
+The submit job checks every locale before it writes any What's New text.
+A missing or invalid translation leaves the uploaded build and its draft
+available for retry. The PR stays queued. Add or correct the translation on
+`main` under the **original queued summary**, keeping its exact punctuation.
+The next queue attempt reads the corrected catalog from the latest workflow
+checkout and retries the original build. A new PR merged to `main` also queues
+its own release, so account for that when preparing the correction. A draft
+already ready for review keeps the notes previously set on it.
+
 ## Offline tests
 
 Run the offline release tests with `ruby .github/scripts/app_store_test.rb`.
+
+## Quality checks and temporary holds
+
+Pull requests run the Swift unit suite and the offline Ruby release tests on
+macOS without App Store credentials. Before archiving or resuming an upload,
+the same checks must pass on the exact queued merge SHA. The checks use the
+versions in Package.resolved. Keep both Git forks pinned until linked worktree
+and reftable coverage passes against a replacement.
+
+Set the repository Actions variable `NITPICK_RELEASE_HOLD` to `true` before
+merging to pause automatic planning of new releases. This leaves merged PRs
+queued and does not stop jobs already running. Manual read-only checks are
+still available. Remove the variable to resume on the next scheduled run, or
+trigger the existing retry event. Check the queue first because every
+labelled PR will be processed individually.

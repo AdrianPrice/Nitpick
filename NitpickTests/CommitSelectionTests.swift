@@ -3,6 +3,8 @@ import Testing
 @testable import Nitpick
 
 struct CommitSelectionTests {
+    let identity = CommitIdentity(name: "Fixture", email: "fixture@example.invalid")
+
     @MainActor
     @Test(arguments: ["route-[id].swift", "#scratch", "*.swift"])
     func stagingMatchesOnlyTheSelectedFilename(_ selected: String) async throws {
@@ -13,8 +15,8 @@ struct CommitSelectionTests {
         for name in [selected, "route-i.swift"] {
             try "fixture\n".write(to: repo.appendingPathComponent(name), atomically: true, encoding: .utf8)
         }
-        try await service.stageFiles(paths: [selected], worktreePath: repo.path)
-        let id = try await service.commit(message: "Only the selected file", worktreePath: repo.path)
+        let plan = try await service.commitSnapshot(worktreePath: repo.path)
+        let id = try await service.commit(plan, paths: [selected], message: "Only the selected file", identity: identity)
         let changes = try await service.diffCommit(worktreePath: repo.path, commitId: id)
         #expect(changes.map(\.path) == [selected])
     }
@@ -29,7 +31,8 @@ struct CommitSelectionTests {
         await state.refreshDiff()
         try #require(state.errorMessage == nil)
         state.openCommitSheet()
-        try #require(state.selectedFilesForCommit == Set(["main.swift", ".env"]))
+        try #require(state.showCommitSheet && state.selectedFilesForCommit.isEmpty)
+        state.selectedFilesForCommit = ["main.swift", ".env"]
 
         try ignoreEnvironmentFile(in: repo)
         await state.refreshDiff()
@@ -37,8 +40,9 @@ struct CommitSelectionTests {
         #expect(state.diffFiles.map(\.path) == ["main.swift"])
         #expect(state.selectedFilesForCommit == Set(["main.swift"]))
 
-        try await service.stageFiles(paths: Array(state.selectedFilesForCommit), worktreePath: repo.path)
-        let id = try await service.commit(message: "Update main", worktreePath: repo.path)
+        #expect(state.commitUnavailableReason != nil)
+        let plan = try await service.commitSnapshot(worktreePath: repo.path)
+        let id = try await service.commit(plan, paths: state.selectedFilesForCommit, message: "Update main", identity: identity)
         let changes = try await service.diffCommit(worktreePath: repo.path, commitId: id)
         #expect(changes.map(\.path) == ["main.swift"])
     }
@@ -53,10 +57,11 @@ struct CommitSelectionTests {
         let index = repo.appendingPathComponent(".git/index")
         let original = try Data(contentsOf: index)
 
-        // The rules can change after the last refresh. Put the valid path first to catch partial staging.
+        let plan = try await service.commitSnapshot(worktreePath: repo.path)
+        // The rules can change after the last refresh.
         try ignoreEnvironmentFile(in: repo)
         await #expect(throws: GitService.GitError.self) {
-            try await service.stageFiles(paths: paths, worktreePath: repo.path)
+            try await service.commit(plan, paths: Set(paths), message: "Stale selection", identity: identity)
         }
         let updated = try Data(contentsOf: index)
         #expect(updated == original)
@@ -74,11 +79,10 @@ struct CommitSelectionTests {
         // Override any global ignore patterns for these two fixture files.
         try "!main.swift\n!.env\n".write(to: git.appendingPathComponent("info/exclude"), atomically: true, encoding: .utf8)
         let service = GitService()
-        try await service.ensureIdentity(name: "Fixture", email: "fixture@example.invalid", worktreePath: repo.path)
         let source = repo.appendingPathComponent("main.swift")
         try "first\n".write(to: source, atomically: true, encoding: .utf8)
-        try await service.stageFiles(paths: ["main.swift"], worktreePath: repo.path)
-        try await service.commit(message: "Initial commit", worktreePath: repo.path)
+        let plan = try await service.commitSnapshot(worktreePath: repo.path)
+        try await service.commit(plan, paths: ["main.swift"], message: "Initial commit", identity: identity)
         try "second\n".write(to: source, atomically: true, encoding: .utf8)
         try "fixture\n".write(to: repo.appendingPathComponent(".env"), atomically: true, encoding: .utf8)
         return service

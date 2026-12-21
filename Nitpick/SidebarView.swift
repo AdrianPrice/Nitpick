@@ -4,6 +4,7 @@ import SwiftUI
 
 struct SidebarView: View {
     @Bindable var state: AppState
+    @State private var comparing: Worktree?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -107,6 +108,9 @@ struct SidebarView: View {
                 )) {
                     Text("Uncommitted").tag(DiffTarget.workingTree)
 
+                    if case .comparison(let range) = state.diffTarget {
+                        Text(range.label).tag(state.diffTarget)
+                    }
                     if !state.recentCommits.isEmpty {
                         Divider()
                         ForEach(state.recentCommits) { commit in
@@ -118,7 +122,19 @@ struct SidebarView: View {
                 }
                 .labelsHidden()
                 .pickerStyle(.menu)
+                .help("A commit uses its first parent or the empty tree. Branches use the merge base.")
                 .id(state.recentCommits.map(\.id).hashValue)
+
+                Button("Compare branch…") { comparing = state.selectedWorktree }
+                    .buttonStyle(.link)
+                    .disabled(state.selectedWorktree == nil || state.isLoading)
+                    .sheet(item: $comparing) { checkout in
+                        BranchComparisonSheet(checkout: checkout) { range in
+                            guard state.selectedWorktree?.path == checkout.path,
+                                  state.selectedWorktree?.branch == checkout.branch else { return }
+                            state.selectDiffTarget(.comparison(range))
+                        }
+                    }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 12)
@@ -161,7 +177,7 @@ struct SidebarView: View {
                     systemImage: "checkmark.circle",
                     description: Text(state.diffTarget.isWorkingTree
                         ? "Working tree is clean"
-                        : "No changes in this commit")
+                        : "No changes in this comparison")
                 )
             }
         }

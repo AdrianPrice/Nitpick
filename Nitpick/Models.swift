@@ -167,17 +167,20 @@ struct Repository {
 enum DiffTarget: Hashable, Identifiable, Codable {
     case workingTree
     case commit(CommitInfo)
+    case comparison(BranchComparison)
 
     var id: String {
         switch self {
         case .workingTree: return "working-tree"
         case .commit(let info): return info.id
+        case .comparison(let range): return "comparison:\(range.baseRef):\(range.mergeBaseID):\(range.headID)"
         }
     }
 
     var displayName: String {
         switch self {
         case .workingTree: return "Uncommitted"
+        case .comparison(let range): return range.label
         case .commit(let info): return info.shortId + " " + info.summary
         }
     }

@@ -5,7 +5,7 @@ import libgit2
 // MARK: - Git Service (libgit2-based via SwiftGitX)
 
 /// Type alias to avoid collision between our model's Repository and SwiftGitX's Repository
-private typealias GitRepo = SwiftGitX.Repository
+typealias GitRepo = SwiftGitX.Repository
 
 actor GitService {
     enum GitError: Error, LocalizedError {
@@ -278,7 +278,7 @@ actor GitService {
     }
 
     // SwiftGitX owns libgit2's lifetime but doesn't expose its repository handle.
-    private func withRepositoryHandle<T>(_ repo: GitRepo, _ body: (OpaquePointer) throws -> T) throws -> T {
+    func withRepositoryHandle<T>(_ repo: GitRepo, _ body: (OpaquePointer) throws -> T) throws -> T {
         try withExtendedLifetime(repo) {
             var handle: OpaquePointer?
             guard git_repository_open(&handle, try repo.workingDirectory.path) == 0, let handle else {
@@ -331,7 +331,7 @@ actor GitService {
 
     // MARK: - Diff Conversion
 
-    private func convertDiff(_ diff: SwiftGitX.Diff) -> [DiffFile] {
+    func convertDiff(_ diff: SwiftGitX.Diff) -> [DiffFile] {
         var files: [DiffFile] = []
 
         for patch in diff.patches {

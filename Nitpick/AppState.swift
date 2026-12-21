@@ -29,6 +29,7 @@ final class AppState {
     private(set) var reviewWarning: String?
     private(set) var recoveryURL: URL?
     private var store: ReviewStore?
+    var reviewIdentity: ReviewIdentity? { store?.identity }
     private var hasUnsavedChanges = false
     private var storageRevision = UUID()
     private let reviewDirectory: URL
@@ -55,7 +56,7 @@ final class AppState {
     private var confirmingCommit: CommitSnapshot?
     private var commitBlock: String?
     private(set) var commitIdentity = CommitIdentity(name: "", email: "")
-    private var commitDrafts: [String: String] = [:]
+    private var commitDrafts: [ReviewIdentity: String] = [:]
 
     var confirmingBranch: String { confirmingCommit?.branch ?? "" }
 
@@ -169,7 +170,7 @@ final class AppState {
 
     func selectWorktree(_ worktree: Worktree) {
         guard canLeaveSession() else { return }
-        resetSession(for: worktree)
+        resetSession()
         selectedWorktree = worktree
         recentCommits = []
         selectDiffTarget(.workingTree)
@@ -227,8 +228,9 @@ final class AppState {
             guard canLeaveSession() else {
                 throw GitService.GitError.commandFailed("Retry saving or export your unsaved review before switching checkouts.")
             }
-            resetSession(for: snapshot.worktree)
+            resetSession()
             install(loaded)
+            commitMessage = commitDrafts[snapshot.identity] ?? ""
         }
         if let newRepo { repository = newRepo }
         selectedWorktree = snapshot.worktree
@@ -247,7 +249,8 @@ final class AppState {
         return true
     }
 
-    private func resetSession(for worktree: Worktree) {
+    private func resetSession() {
+        resetCommitSession()
         store = nil
         comments = []
         anchors = [:]
@@ -261,7 +264,6 @@ final class AppState {
         scrollToCommentID = nil
         showPromptPreview = false
         previewPromptText = ""
-        resetCommitSession(for: worktree)
         selectFile(nil)
     }
 
@@ -415,9 +417,9 @@ final class AppState {
 
     // MARK: - Commit
 
-    private func resetCommitSession(for worktree: Worktree) {
-        if let old = selectedWorktree { commitDrafts[old.path] = commitMessage }
-        commitMessage = commitDrafts[worktree.path] ?? ""
+    private func resetCommitSession() {
+        if let old = reviewIdentity { commitDrafts[old] = commitMessage }
+        commitMessage = ""
         showCommitSheet = false
         selectedFilesForCommit.removeAll()
         displayedCommit = nil
@@ -442,13 +444,14 @@ final class AppState {
               let snapshot = confirmingCommit, snapshot.worktreePath == selectedWorktree?.path else { return }
         gitignoreUnavailable = GlobalGitignore.accessError != nil
         guard commitUnavailableReason == nil else { return }
+        let owner = reviewIdentity
         isCommitting = true
         commitError = nil
         defer { isCommitting = false }
         do {
             try await gitService.commit(snapshot, paths: selectedFilesForCommit, message: commitMessage,
                                         identity: commitIdentity)
-            commitDrafts.removeValue(forKey: snapshot.worktreePath)
+            if let owner { commitDrafts.removeValue(forKey: owner) }
             guard confirmingCommit == snapshot else { return }
             showCommitSheet = false
             confirmingCommit = nil
@@ -615,6 +618,9 @@ final class AppState {
     func forgetReview() {
         do {
             try store?.forget()
+            diffDrafts = diffDrafts.filter { $0.key.identity != reviewIdentity }
+            if let owner = reviewIdentity { commitDrafts.removeValue(forKey: owner) }
+            commitMessage = ""
             storageRevision = UUID()
             previewPromptText = ""
             showPromptPreview = false

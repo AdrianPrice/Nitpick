@@ -3,7 +3,7 @@ import CryptoKit
 
 /// A checkout path is canonicalised by GitService. Include its directory identity so that
 /// replacing a checkout in place does not automatically inherit local source excerpts.
-nonisolated struct ReviewIdentity: Codable, Equatable, Sendable {
+nonisolated struct ReviewIdentity: Codable, Hashable, Sendable {
     let checkout: String
     let directoryID: UInt64
     let branch: String

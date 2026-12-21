@@ -1,12 +1,14 @@
 import SwiftUI
 
 struct DiffDraftScope: Hashable {
+    let identity: ReviewIdentity?
     let repository: String?
     let worktree: String?
     let branch: String?
     let target: String
 
     init(_ state: AppState) {
+        identity = state.reviewIdentity
         repository = state.repository?.path
         worktree = state.selectedWorktree?.path
         branch = state.selectedWorktree?.branch

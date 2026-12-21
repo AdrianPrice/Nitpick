@@ -81,3 +81,18 @@ gh api -X POST repos/AdrianPrice/Nitpick/dispatches -f event_type=retry-app-stor
 ## Offline tests
 
 Run the offline release tests with `ruby .github/scripts/app_store_test.rb`.
+
+## Quality checks and temporary holds
+
+Pull requests run the Swift unit suite and the offline Ruby release tests on
+macOS without App Store credentials. Before archiving or resuming an upload,
+the same checks must pass on the exact queued merge SHA. The checks use the
+versions in Package.resolved. Keep both Git forks pinned until linked worktree
+and reftable coverage passes against a replacement.
+
+Set the repository Actions variable `NITPICK_RELEASE_HOLD` to `true` before
+merging to pause automatic planning of new releases. This leaves merged PRs
+queued and does not stop jobs already running. Manual read-only checks are
+still available. Remove the variable to resume on the next scheduled run, or
+trigger the existing retry event. Check the queue first because every
+labelled PR will be processed individually.

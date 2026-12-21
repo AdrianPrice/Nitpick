@@ -3,3 +3,8 @@
 # Apple signing material
 *.p8
 *.p12
+
+# Local Xcode state
+xcuserdata/
+DerivedData/
+*.xcresult

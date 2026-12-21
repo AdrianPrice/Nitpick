@@ -47,6 +47,8 @@ struct PromptGenerator {
             switch target {
             case .workingTree:
                 output += "\n# Uncommitted changes\n"
+            case .comparison(let range):
+                output += "\n# Branch: \(range.label) (merge base \(range.mergeBaseID), head \(range.headID))\n"
             case .commit(let info):
                 output += "\n# Commit: \(info.shortId) — \(info.summary)\n"
             }

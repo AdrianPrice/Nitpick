@@ -208,6 +208,9 @@ final class AppState {
 
                 files = merged.sorted { $0.path < $1.path }
 
+            case .comparison(let range):
+                files = try await gitService.diffComparison(at: worktree.path, range: range).sorted { $0.path < $1.path }
+
             case .commit(let info):
                 let diffFiles = try await gitService.diffCommit(worktreePath: worktree.path, commitId: info.id)
                 files = diffFiles.sorted { $0.path < $1.path }

@@ -71,6 +71,10 @@ struct ContentView: View {
                 await state.refreshDiff()
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .globalGitignoreChanged)) { _ in
+            guard state.repository != nil else { return }
+            Task { await state.refreshDiff() }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .openRepository)) { _ in
             openRepo()
         }

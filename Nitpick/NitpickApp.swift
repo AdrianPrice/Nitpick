@@ -2,6 +2,10 @@ import SwiftUI
 
 @main
 struct NitpickApp: App {
+    init() {
+        GlobalGitignore.restore()
+    }
+
     var body: some Scene {
         WindowGroup {
             ContentView()
@@ -31,6 +35,8 @@ struct SettingsView: View {
     @AppStorage("promptPreamble") private var preamble = PromptPreamble.defaultText
     @AppStorage("gitAuthorName") private var gitName = ""
     @AppStorage("gitAuthorEmail") private var gitEmail = ""
+    @State private var globalGitignorePath: String?
+    @State private var globalGitignoreError: String?
 
     var body: some View {
         Form {
@@ -45,6 +51,39 @@ struct SettingsView: View {
                 }
             } header: {
                 Text("Git Identity")
+            }
+
+            Section {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("The sandbox can't read ~/.gitconfig, so pick your global gitignore here to hide files it ignores.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                    HStack {
+                        Text(globalGitignorePath ?? "None")
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .foregroundStyle(globalGitignorePath == nil ? .secondary : .primary)
+
+                        Spacer()
+
+                        if globalGitignorePath != nil {
+                            Button("Remove") {
+                                GlobalGitignore.clear()
+                                globalGitignorePath = nil
+                            }
+                        }
+                        Button("Choose…") { chooseGlobalGitignore() }
+                    }
+
+                    if let globalGitignoreError {
+                        Text(globalGitignoreError)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
+                }
+            } header: {
+                Text("Global Gitignore")
             }
 
             Section {
@@ -69,7 +108,30 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 500, height: 380)
+        .frame(width: 500, height: 480)
+        .onAppear { globalGitignorePath = GlobalGitignore.currentPath }
+    }
+
+    private func chooseGlobalGitignore() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.showsHiddenFiles = true
+        // Sandboxed, homeDirectoryForCurrentUser is the container; start in the real home folder.
+        if let passwd = getpwuid(getuid()) {
+            panel.directoryURL = URL(fileURLWithPath: String(cString: passwd.pointee.pw_dir))
+        }
+        panel.message = "Select your global gitignore (the file set as core.excludesfile in ~/.gitconfig)"
+
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try GlobalGitignore.set(url)
+            globalGitignorePath = GlobalGitignore.currentPath
+            globalGitignoreError = nil
+        } catch {
+            globalGitignoreError = error.localizedDescription
+        }
     }
 }
 

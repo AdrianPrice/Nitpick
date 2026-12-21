@@ -39,6 +39,26 @@ struct CommitSafetyTests {
         }
     }
 
+    @Test func restoredBytesCannotReenableStaleConfirmation() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        try await seed()
+        try put("original\n", "A.txt")
+        let plan = try await git.commitSnapshot(worktreePath: root.path)
+        let state = AppState()
+        state.selectedWorktree = Worktree(path: root.path, branch: "main", isMain: true)
+        await state.refreshDiff()
+        state.openCommitSheet()
+        try #require(state.showCommitSheet)
+        try put("other\n", "A.txt")
+        await state.refreshDiff()
+        try put("original\n", "A.txt")
+        await #expect(throws: GitService.GitError.self) {
+            try await git.validateDisplayedCommit(plan)
+        }
+        await state.refreshDiff()
+        #expect(state.commitUnavailableReason != nil)
+    }
+
     @Test(arguments: [false, true])
     func existingStagingBlocksCommit(partial: Bool) async throws {
         defer { try? FileManager.default.removeItem(at: root) }

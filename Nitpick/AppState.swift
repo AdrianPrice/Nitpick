@@ -45,7 +45,11 @@ final class AppState {
     var isCommitting = false
     var commitError: String?
     private var gitignoreUnavailable = false
-    private var displayedCommit: CommitSnapshot?
+    private var displayedCommit: CommitSnapshot? {
+        didSet {
+            if showCommitSheet && confirmingCommit != displayedCommit { confirmingCommit = nil }
+        }
+    }
     private var confirmingCommit: CommitSnapshot?
     private var commitBlock: String?
     private(set) var commitIdentity = CommitIdentity(name: "", email: "")
@@ -58,7 +62,7 @@ final class AppState {
             return "Global gitignore unavailable. Choose the file again or remove it in Settings to enable commits."
         }
         if let reason = selectedWorktree?.commitUnavailableReason ?? commitBlock { return reason }
-        if showCommitSheet && confirmingCommit != displayedCommit {
+        if showCommitSheet && (confirmingCommit == nil || confirmingCommit != displayedCommit) {
             return "The checkout changed. Close this sheet and review the latest changes."
         }
         return nil

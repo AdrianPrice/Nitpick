@@ -77,10 +77,20 @@ extension GitService {
                 guard git_repository_hashfile(&blob, handle, path, GIT_OBJECT_BLOB, nil) == 0 else {
                     throw GitError.commitFailed("Cannot verify \(path). Refresh and review it again.")
                 }
-                changes[path] = .file(blob: String(cString: git_oid_tostr_s(&blob)), mode: UInt32(info.st_mode))
+                changes[path] = .file(blob: String(cString: git_oid_tostr_s(&blob)), mode: UInt32(info.st_mode),
+                                      inode: info.st_ino, seconds: info.st_ctimespec.tv_sec,
+                                      nanos: info.st_ctimespec.tv_nsec)
             }
             return CommitSnapshot(worktreePath: root.path, gitDirectory: repo.path.resolvingSymlinksInPath().path,
                                   branchRef: String(cString: target), parent: parent, indexDigest: digest, changes: changes)
+        }
+    }
+
+    /// Diff loading can span several filesystem reads. Detect even an edit
+    /// followed by an atomic restore of the original bytes during that time.
+    func validateDisplayedCommit(_ snapshot: CommitSnapshot) throws {
+        guard try commitSnapshot(worktreePath: snapshot.worktreePath) == snapshot else {
+            throw GitError.commitFailed("The checkout changed while loading. Refresh before committing.")
         }
     }
 
@@ -164,7 +174,7 @@ extension GitService {
             switch snapshot.changes[path] {
             case .deletion:
                 guard git_index_remove_bypath(prepared, path) == 0 else { throw changed }
-            case let .file(blob, mode):
+            case let .file(blob, mode, _, _, _):
                 // core.filemode=false preserves the existing index mode.
                 let expectedMode: UInt32
                 if git_index_caps(source) & Int32(GIT_INDEX_CAPABILITY_NO_FILEMODE.rawValue) != 0 {

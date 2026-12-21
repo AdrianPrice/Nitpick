@@ -4,7 +4,7 @@ import Foundation
 /// sheet retains it across automatic refreshes, even when file names match.
 nonisolated struct CommitSnapshot: Equatable, Sendable {
     enum Change: Equatable, Sendable {
-        case file(blob: String, mode: UInt32)
+        case file(blob: String, mode: UInt32, inode: UInt64, seconds: Int, nanos: Int)
         case deletion
     }
 

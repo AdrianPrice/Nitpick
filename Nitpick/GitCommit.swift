@@ -38,15 +38,21 @@ extension GitService {
                   String(cString: target).hasPrefix("refs/heads/") else {
                 throw GitError.commitFailed("HEAD is detached. Use Git to commit or check out a branch.")
             }
-            var id = git_oid()
+            // An alias under refs/heads can redirect a write to a different branch.
+            // Only a direct branch or a genuinely missing first branch is writable.
+            let branchRef = String(cString: target)
+            var branch: OpaquePointer?
+            let lookup = git_reference_lookup(&branch, handle, target)
+            defer { git_reference_free(branch) }
             let parent: String?
-            if git_repository_head_unborn(handle) == 1 {
+            if lookup == GIT_ENOTFOUND.rawValue && git_repository_head_unborn(handle) == 1 {
                 parent = nil
             } else {
-                guard git_reference_name_to_id(&id, handle, "HEAD") == 0 else {
-                    throw GitError.commitFailed("Cannot verify the current commit.")
+                guard lookup == 0, let branch, git_reference_type(branch) == GIT_REFERENCE_DIRECT,
+                      let id = git_reference_target(branch) else {
+                    throw GitError.commitFailed("Cannot verify a direct branch. Use Git to commit on a symbolic branch.")
                 }
-                parent = String(cString: git_oid_tostr_s(&id))
+                parent = String(cString: git_oid_tostr_s(id))
             }
             guard let indexPath = git_index_path(index) else {
                 throw GitError.commitFailed("Cannot locate the Git index.")
@@ -73,6 +79,9 @@ extension GitService {
                 guard lstat(absolute, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else {
                     throw GitError.commitFailed("Use Git to commit links, submodules or special files (\(path)).")
                 }
+                if entry.status.contains(.workingTreeNew), info.st_size > 1_048_576 {
+                    throw GitError.commitFailed("Untracked file over 1 MiB (\(path)). Use Git to commit or ignore it.")
+                }
                 var blob = git_oid()
                 guard git_repository_hashfile(&blob, handle, path, GIT_OBJECT_BLOB, nil) == 0 else {
                     throw GitError.commitFailed("Cannot verify \(path). Refresh and review it again.")
@@ -81,8 +90,11 @@ extension GitService {
                                       inode: info.st_ino, seconds: info.st_ctimespec.tv_sec,
                                       nanos: info.st_ctimespec.tv_nsec)
             }
+            let name = String(branchRef.dropFirst("refs/heads/".count))
+            let identity = try ReviewIdentity(checkout: root.path, branch: name, gitDirectory: repo.path)
             return CommitSnapshot(worktreePath: root.path, gitDirectory: repo.path.resolvingSymlinksInPath().path,
-                                  branchRef: String(cString: target), parent: parent, indexDigest: digest, changes: changes)
+                                  reviewIdentity: identity, branchRef: branchRef, parent: parent,
+                                  indexDigest: digest, changes: changes)
         }
     }
 

@@ -24,7 +24,7 @@ extension GitService {
         let repo = try SwiftGitX.Repository.open(at: URL(fileURLWithPath: path))
         let head = try repo.isHEADUnborn ? nil : repo.HEAD.target.id.hex
         let branch = repo.isHEADDetached ? "detached:\(head ?? "")" : current.branch
-        let identity = try ReviewIdentity(checkout: path, branch: branch)
+        let identity = try ReviewIdentity(checkout: path, branch: branch, gitDirectory: repo.path)
         var commits = try head == nil ? [] : listCommits(worktreePath: path)
         var files: [DiffFile]
         var fingerprints: [String: String] = [:]
@@ -68,12 +68,18 @@ extension GitService {
             }
             if let initial = commit {
                 // A known stale result is unsafe for both Commit and Copy.
+                guard initial.reviewIdentity == identity else {
+                    throw GitError.commandFailed("The repository changed while loading. Refresh to review it.")
+                }
                 try validateDisplayedCommit(initial)
             }
         }
 
-        let finalHead = try repo.isHEADUnborn ? nil : repo.HEAD.target.id.hex
-        guard head == finalHead, current.branch == (try listWorktrees(repoPath: path).first { $0.path == path })?.branch else {
+        let latest = try SwiftGitX.Repository.open(at: URL(fileURLWithPath: path))
+        let finalHead = try latest.isHEADUnborn ? nil : latest.HEAD.target.id.hex
+        guard head == finalHead, repo.isHEADDetached == latest.isHEADDetached,
+              identity == (try ReviewIdentity(checkout: path, branch: branch, gitDirectory: latest.path)),
+              current.branch == (try listWorktrees(repoPath: path).first { $0.path == path })?.branch else {
             throw GitError.commandFailed("The checkout changed during refresh. Refresh again to review it.")
         }
         try Task.checkCancellation()

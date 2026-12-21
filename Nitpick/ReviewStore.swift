@@ -1,18 +1,33 @@
 import Foundation
 import CryptoKit
+import Darwin
 
 /// A checkout path is canonicalised by GitService. Include its directory identity so that
 /// replacing a checkout in place does not automatically inherit local source excerpts.
 nonisolated struct ReviewIdentity: Codable, Hashable, Sendable {
     let checkout: String
-    let directoryID: UInt64
+    let directoryID: String
+    let gitDirectoryID: String
     let branch: String
 
-    init(checkout: String, branch: String) throws {
+    init(checkout: String, branch: String, gitDirectory: URL) throws {
         self.checkout = checkout
         self.branch = branch
-        let attributes = try FileManager.default.attributesOfItem(atPath: checkout)
-        directoryID = (attributes[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
+        directoryID = try Self.directoryKey(URL(fileURLWithPath: checkout))
+        gitDirectoryID = try Self.directoryKey(gitDirectory)
+    }
+
+    // Replacing .git or redirecting a linked checkout can change the repository
+    // without changing the working directory, branch name, HEAD or visible text.
+    static func directoryKey(_ url: URL) throws -> String {
+        let path = url.resolvingSymlinksInPath().path
+        var info = stat()
+        guard lstat(path, &info) == 0, (info.st_mode & S_IFMT) == S_IFDIR else {
+            throw CocoaError(.fileReadUnknown)
+        }
+        let birth = info.st_birthtimespec
+        let key = "\(path)\0\(info.st_ino)\0\(birth.tv_sec)\0\(birth.tv_nsec)"
+        return ReviewStore.digest(Data(key.utf8))
     }
 }
 
@@ -40,7 +55,7 @@ nonisolated struct ReviewStore: Sendable {
 
     init(directory: URL, identity: ReviewIdentity) {
         self.identity = identity
-        let key = [identity.checkout, String(identity.directoryID), identity.branch].joined(separator: "\0")
+        let key = [identity.checkout, identity.directoryID, identity.gitDirectoryID, identity.branch].joined(separator: "\0")
         url = directory.appending(path: "review-\(Self.digest(Data(key.utf8))).json")
         // The old filename used only eight path bytes. Never infer ownership from it.
         let legacyKey = identity.checkout.utf8.suffix(8).map { String(format: "%02x", $0) }.joined()

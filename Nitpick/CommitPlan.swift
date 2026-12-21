@@ -10,6 +10,7 @@ nonisolated struct CommitSnapshot: Equatable, Sendable {
 
     let worktreePath: String
     let gitDirectory: String
+    let reviewIdentity: ReviewIdentity
     let branchRef: String
     let parent: String?
     let indexDigest: Data?

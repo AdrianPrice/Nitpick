@@ -182,3 +182,32 @@ struct CommitSafetyTests {
         #expect((file.hunks.first?.eofNote != nil) == (!oldLF || !newLF))
     }
 }
+
+extension CommitSafetyTests {
+    @Test func largeUntrackedFileByItselfDoesNotEnterCommitPreparation() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        try await seed()
+        try put(String(repeating: "x", count: 1_048_577), "large.txt")
+        let state = AppState(reviewDirectory: root.appending(path: ".git/test-reviews"))
+        try #require(await state.openRepository(at: root))
+        #expect(state.commitUnavailableReason?.contains("over 1 MiB") == true)
+        #expect(state.diffFiles.first?.previewUnavailableReason != nil)
+        #expect(state.diffFiles.first?.hunks.isEmpty == true)
+    }
+
+    @Test func symbolicBranchIsReviewOnly() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        try await seed()
+        try put("work\n", "A.txt")
+        try put("ref: refs/heads/main\n", ".git/refs/heads/alias")
+        try put("ref: refs/heads/alias\n", ".git/HEAD")
+        let before = try protectedFiles()
+        let state = AppState(reviewDirectory: root.appending(path: ".git/test-reviews"))
+        try #require(await state.openRepository(at: root))
+        #expect(state.diffFiles.map(\.path) == ["A.txt"])
+        #expect(state.commitUnavailableReason?.contains("symbolic branch") == true)
+        state.openCommitSheet()
+        #expect(!state.showCommitSheet)
+        #expect(try protectedFiles() == before)
+    }
+}

@@ -16,7 +16,7 @@ Git updates to the branch and index happen separately. If the app reports that t
 
 | Where | Contents |
 |---|---|
-| Review JSON in Application Support | Checkout path and directory identifier, branch, file paths, review progress and file fingerprints, comments, selected code and nearby lines, resolution status, and the time and version last copied. Depending on the review, this can include branch references, commit IDs, author names, dates and commit messages. |
+| Review JSON in Application Support | Checkout path, identifiers for the working directory and Git directory, branch, file paths, review progress and file fingerprints, comments, selected code and nearby lines, resolution status, and the time and version last copied. Depending on the review, this can include branch references, commit IDs, author names, dates and commit messages. |
 | macOS preferences | Prompt preamble, Git name and email, and the last repository bookmark or path. Security-scoped bookmarks can restore access to the last repository and an optional global Git ignore file. |
 | App-specific Git configuration | The selected ignore file’s path, so the Git library can apply it inside the sandbox. |
 | Review exports | A separate JSON copy at the location you choose when exporting a review. |
